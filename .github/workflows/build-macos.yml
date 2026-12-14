@@ -23,6 +23,13 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Run unit regression tests (POSIX)
+        run: |
+          set -e
+          for t in _tools/test_*.js; do
+            node "$t"
+          done
+
       - name: Build macOS packages (unsigned)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"

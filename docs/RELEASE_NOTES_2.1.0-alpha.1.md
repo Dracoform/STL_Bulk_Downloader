@@ -31,6 +31,11 @@ misbehaves before this becomes 2.1.0.
   edge cases may remain on Windows.
 - The macOS-specific verified-originals workflow is present but untested on
   this platform; Windows testing takes priority for this prerelease.
+- The `electron/folder-grants.js` regression suite
+  (`_tools/test_folder_grants.js`) currently fails on Windows CI runners
+  (`EISDIR` on a drive path in the test fixture/module) and is skipped in the
+  Windows build job only; it continues to run in the POSIX CI job. Fixing the
+  Windows path handling there is required before the 2.1.0 final release.
 - `_tools/test_batch_folder.js` asserts Windows-style paths and currently
   fails on non-Windows development machines (pre-existing on `main`).
 
