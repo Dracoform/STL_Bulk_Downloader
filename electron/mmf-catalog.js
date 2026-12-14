@@ -1,3 +1,4 @@
+const { createHash } = require("node:crypto");
 const { CUSTOMER_PROFILE_URL, OBJECT_PREVIEWS_URL, requestMmfJson } = require("./mmf-request-policy");
 
 const MMF_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:142.0) Gecko/20100101 Firefox/142.0";
@@ -199,59 +200,56 @@ function mergeCatalogItems(targetMap, items, source) {
     });
 }
 
+function previewCount(value) {
+    if (typeof value !== "number" && (typeof value !== "string" || !/^\d+$/.test(value))) return null;
+    const count = Number(value);
+    return Number.isSafeInteger(count) && count >= 0 ? count : null;
+}
+
 function parseObjectPreviewsPayload(json) {
-    if (Array.isArray(json)) {
-        return {
-            items: json,
-            total: json.length,
-            page: 1,
-            perPage: json.length,
-            paginated: false
-        };
+    if (Array.isArray(json)) return { items: json, format: "unpaged" };
+    if (!json || typeof json !== "object") return null;
+
+    const arrays = ["data", "items", "previews", "objects", "results"]
+        .map((key) => json[key])
+        .filter(Array.isArray);
+    const items = arrays.find((rows) => rows.length) || arrays[0];
+    if (!items) return null;
+
+    const totals = [json.total, json.totalCount].filter((value) => value !== undefined).map(previewCount);
+    const total = totals[0];
+    if (totals.some((count) => count === null || count !== total)) return null;
+
+    if (json.page === undefined && json.perPage === undefined) {
+        return total === undefined || total === items.length ? { items, format: "unpaged" } : null;
     }
 
-    if (!json || typeof json !== "object") {
-        return {
-            items: [],
-            total: 0,
-            page: 1,
-            perPage: 0,
-            paginated: false
-        };
+    const page = previewCount(json.page);
+    const perPage = previewCount(json.perPage);
+    if (!page || !perPage || total === undefined) return null;
+    const remaining = total - (page - 1) * perPage;
+    if (remaining < 0 || items.length !== Math.min(perPage, remaining)) return null;
+    return { items, format: "paged", page, perPage, total };
+}
+
+function checkPreviewResponse(response, page) {
+    const label = `Data-library page ${page}`;
+    if (response.statusCode !== 200) return { message: `${label} returned HTTP ${response.statusCode}.` };
+    if (response.truncated) return { message: `${label} exceeded the response size limit.` };
+    const value = parseObjectPreviewsPayload(response.json);
+    if (!value) return { message: `${label} has missing or inconsistent pagination data.` };
+    if (value.items.some((row) => !extractCatalogItemFromPreview(row))) {
+        return { message: `${label} contains entries without a usable model ID.` };
     }
+    return { value };
+}
 
-    const listKeys = ["data", "items", "previews", "objects", "results"];
-    let items = [];
-
-    listKeys.forEach((key) => {
-        if (items.length === 0 && Array.isArray(json[key])) {
-            items = json[key];
-        }
-    });
-
-    const total = Number.isFinite(Number(json.total))
-        ? Number(json.total)
-        : Number.isFinite(Number(json.totalCount))
-            ? Number(json.totalCount)
-            : items.length;
-
-    const page = Number.isFinite(Number(json.page)) ? Number(json.page) : 1;
-    const perPage = Number.isFinite(Number(json.perPage))
-        ? Number(json.perPage)
-        : items.length;
-
-    const hasServerPagination = Number.isFinite(Number(json.page))
-        && Number.isFinite(Number(json.perPage))
-        && Number(json.perPage) > 0
-        && total > items.length;
-
-    return {
-        items,
-        total,
-        page,
-        perPage,
-        paginated: hasServerPagination
-    };
+function previewPageFingerprint(items) {
+    // Use preview and original IDs to detect a response that repeats a page
+    // while still allowing the same model to have multiple preview entries.
+    return createHash("sha256")
+        .update(JSON.stringify(items.map((item) => [item.id ?? null, item.originalId ?? null])))
+        .digest("hex");
 }
 
 function previewMatchesLoadMode(preview, mmfId, loadMode, creatorIdFilter) {
@@ -355,7 +353,6 @@ async function fetchAllObjectPreviews(
     creatorIdFilter,
     sleep,
     pageDelayMs,
-    batchSize,
     rateLimits,
     onProgress
 ) {
@@ -371,91 +368,47 @@ async function fetchAllObjectPreviews(
         message: "Downloading objectPreviews (data library)…"
     });
 
-    const first = await fetchObjectPreviewsPage(requestJson, cookie, "", largeRequestOptions);
-    if (first.statusCode !== 200) {
-        return {
-            ok: false,
-            message: `objectPreviews returned HTTP ${first.statusCode}.`,
-            items: [],
-            warnings
-        };
+    const failure = (message) => ({ ok: false, reason: "catalog-incomplete", message });
+    const first = checkPreviewResponse(await fetchObjectPreviewsPage(requestJson, cookie, "", largeRequestOptions), 1);
+    if (!first.value) return failure(first.message);
+
+    const { items, format, page, perPage, total } = first.value;
+    if (format === "paged" && page !== 1) return failure("The data-library feed did not start at page 1.");
+    const allPreviewRows = [...items];
+    const pageCount = format === "paged" ? Math.max(1, Math.ceil(total / perPage)) : 1;
+
+    if (format === "unpaged" && items.length) {
+        warnings.push(`The data-library feed returned ${items.length.toLocaleString()} entries without pagination metadata.`);
     }
 
-    if (first.truncated) {
-        return {
-            ok: false,
-            message: "objectPreviews response was truncated (library JSON exceeds size limit).",
-            items: [],
-            warnings
-        };
-    }
+    const seenPages = new Set([previewPageFingerprint(items)]);
+    for (let nextPage = 2; nextPage <= pageCount; nextPage++) {
+        await sleep(pageDelayMs);
+        emitCatalogProgress(onProgress, {
+            phase: "library",
+            page: nextPage,
+            totalPages: pageCount,
+            collected: allPreviewRows.length,
+            message: `Data-library page ${nextPage} of ${pageCount}…`
+        });
 
-    if (!first.json) {
-        return {
-            ok: false,
-            message: "objectPreviews response was not valid JSON.",
-            items: [],
-            warnings
-        };
-    }
-
-    const parsedFirst = parseObjectPreviewsPayload(first.json);
-
-    if (!parsedFirst.paginated && parsedFirst.items.length > 0) {
-        warnings.push(
-            `objectPreviews returned ${parsedFirst.items.length.toLocaleString()} entries in one response (no server pagination).`
+        const response = await fetchObjectPreviewsPage(
+            requestJson, cookie, `page=${nextPage}&perPage=${perPage}`, largeRequestOptions
         );
+        const checked = checkPreviewResponse(response, nextPage);
+        if (!checked.value) return failure(checked.message);
+        const parsed = checked.value;
+        if (parsed.format !== "paged" || parsed.page !== nextPage || parsed.perPage !== perPage || parsed.total !== total) {
+            return failure(`Data-library page ${nextPage} changed the pagination contract.`);
+        }
+        const fingerprint = previewPageFingerprint(parsed.items);
+        if (seenPages.has(fingerprint)) return failure(`Data-library page ${nextPage} repeated a previous page.`);
+        seenPages.add(fingerprint);
+        for (const row of parsed.items) allPreviewRows.push(row);
     }
 
-    const allPreviewRows = [...parsedFirst.items];
-
-    if (parsedFirst.paginated) {
-        const totalPages = parsedFirst.perPage > 0
-            ? Math.ceil((parsedFirst.total || parsedFirst.items.length) / parsedFirst.perPage)
-            : 0;
-
-        let page = parsedFirst.page + 1;
-        const maxPages = totalPages > 0 ? totalPages : 400;
-
-        while (page <= maxPages) {
-            await sleep(pageDelayMs);
-            emitCatalogProgress(onProgress, {
-                phase: "library",
-                page,
-                totalPages: maxPages,
-                collected: collected.size,
-                message: `objectPreviews: page ${page} of ~${maxPages}…`
-            });
-
-            const response = await fetchObjectPreviewsPage(
-                requestJson,
-                cookie,
-                `page=${page}&perPage=${batchSize}`,
-                largeRequestOptions
-            );
-
-            if (response.statusCode !== 200) {
-                warnings.push(`objectPreviews page ${page} returned HTTP ${response.statusCode}; stopped pagination.`);
-                break;
-            }
-
-            if (response.truncated) {
-                warnings.push(`objectPreviews page ${page} was truncated; stopped pagination.`);
-                break;
-            }
-
-            const parsed = parseObjectPreviewsPayload(response.json);
-            if (parsed.items.length === 0) {
-                break;
-            }
-
-            allPreviewRows.push(...parsed.items);
-            page += 1;
-
-            if (parsed.items.length < batchSize) {
-                break;
-            }
-        }
+    if (loadMode !== "library" && allPreviewRows.some((row) => !String(row.creatorId ?? "").trim())) {
+        return failure("Some data-library entries have no creator ID for the requested filter.");
     }
 
     emitCatalogProgress(onProgress, {
@@ -491,7 +444,13 @@ async function fetchAllObjectPreviews(
         ok: true,
         items: [...collected.values()],
         rawEntryCount: allPreviewRows.length,
-        matchedEntryCount: matchedRows,
+        feed: {
+            format,
+            pageCount,
+            rows: allPreviewRows.length,
+            filteredRows: allPreviewRows.length - matchedRows,
+            duplicateRows: matchedRows - collected.size
+        },
         warnings
     };
 }
@@ -614,7 +573,6 @@ async function resolveOwnCatalog({
         };
     }
 
-    const batchSize = rateLimits.catalogBatchSize || 100;
     const pageDelayMs = rateLimits.catalogPageDelayMs || 800;
 
     emitCatalogProgress(onProgress, {
@@ -670,7 +628,6 @@ async function resolveOwnCatalog({
         normalizedCreatorIdFilter,
         sleep,
         pageDelayMs,
-        batchSize,
         rateLimits,
         onProgress
     );
@@ -678,6 +635,7 @@ async function resolveOwnCatalog({
     if (!previewsResult.ok) {
         return {
             ok: false,
+            reason: previewsResult.reason,
             message: previewsResult.message || "Failed to load objectPreviews."
         };
     }
@@ -685,24 +643,8 @@ async function resolveOwnCatalog({
     warnings.push(...previewsResult.warnings);
     libraryRawCount = previewsResult.rawEntryCount || 0;
 
-    if (previewsResult.items.length > 0) {
-        mergeCatalogItems(merged, previewsResult.items, "objectPreviews");
-        sourcesUsed.push("objectPreviews");
-    } else {
-        if (loadMode === "creator") {
-            return {
-                ok: false,
-                message: `No models were found for creatorId ${normalizedCreatorIdFilter} in your data library.`
-            };
-        }
-
-        return {
-            ok: false,
-            message: loadMode === "listing"
-                ? `No models you created (creatorId ${profile.mmfId}) were found in your data library.`
-                : "objectPreviews returned no usable model IDs."
-        };
-    }
+    mergeCatalogItems(merged, previewsResult.items, "objectPreviews");
+    sourcesUsed.push("objectPreviews");
 
     const items = [...merged.values()]
         .map((entry) => ({
@@ -718,7 +660,7 @@ async function resolveOwnCatalog({
 
     const modeLabels = {
         listing: "models you created",
-        library: "full data library",
+        library: "data-library feed",
         creator: `creator filtered (${normalizedCreatorIdFilter})`
     };
 
@@ -729,7 +671,8 @@ async function resolveOwnCatalog({
     });
 
     return {
-        ok: ids.length > 0,
+        ok: true,
+        feed: previewsResult.feed,
         mmfId: profile.mmfId,
         username: profile.username,
         catalogLoadMode: loadMode,

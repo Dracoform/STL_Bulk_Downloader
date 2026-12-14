@@ -71,7 +71,6 @@ const RATE_LIMITS = {
     imageDelaySec: 3,
     medusaApiDelayMs: 2000,
     catalogPageDelayMs: 800,
-    catalogBatchSize: 100,
     catalogObjectPreviewsMaxBytes: 64 * 1024 * 1024,
     catalogObjectPreviewsTimeoutMs: 180000
 };
@@ -1733,6 +1732,7 @@ async function resolveOwnModelIds(rawConfig, signal) {
         if (!result.ok) {
             return {
                 ok: false,
+                reason: result.reason,
                 message: result.message || "Failed to resolve owned model IDs."
             };
         }
