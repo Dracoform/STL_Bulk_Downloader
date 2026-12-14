@@ -1,5 +1,6 @@
 const https = require("node:https");
 const fs = require("node:fs");
+const { Transform } = require("node:stream");
 const { pipeline } = require("node:stream/promises");
 const { classifyDownload, scopedCookieHeader } = require("./mmf-request-policy");
 const { publicLookup } = require("./mmf-public-network");
@@ -11,7 +12,7 @@ const MAX_REDIRECTS = 5;
 const MAX_METADATA_BYTES = 16 * 1024 * 1024;
 const MAX_ERROR_BYTES = 64 * 1024;
 
-function makeRequest(route, { cookie, accept }) {
+function makeRequest(route, { cookie, accept, signal }) {
     const headers = {
         Accept: accept,
         "Accept-Encoding": "identity",
@@ -28,7 +29,8 @@ function makeRequest(route, { cookie, accept }) {
             lookup: publicLookup,
             agent: false,
             rejectUnauthorized: true,
-            ca: rootCertificates
+            ca: rootCertificates,
+            signal
         }, resolve);
         request.setTimeout(120000, () => request.destroy(new Error("Timeout")));
         request.on("error", reject);
@@ -54,11 +56,47 @@ async function readBoundedBody(response, limit) {
     return Buffer.concat(chunks).toString("utf8");
 }
 
-async function saveAsset(response, output) {
+function assetError(code) {
+    return Object.assign(new Error("Asset verification failed."), { code });
+}
+
+async function saveAsset(response, output, asset, signal) {
     let handle;
     try {
+        let verification;
+        if (asset) {
+            const header = response.headers["content-length"];
+            const length = header === undefined ? null : Number(header);
+            if (header !== undefined && (typeof header !== "string" || !/^\d+$/.test(header)
+                || !Number.isSafeInteger(length))) throw assetError("MMF_ASSET_LENGTH");
+            const expected = asset.expectedBytes ?? length;
+            if (expected !== null && (expected <= 0 || expected > asset.maxBytes
+                || (length !== null && length !== expected))) throw assetError("MMF_ASSET_LENGTH");
+            if (/^(?:text\/html|application\/xhtml\+xml)(?:;|$)/i.test(response.headers["content-type"] || "")) {
+                throw assetError("MMF_ASSET_HTML");
+            }
+            let bytes = 0;
+            let prefix = Buffer.alloc(0);
+            verification = new Transform({
+                transform(chunk, _encoding, callback) {
+                    bytes += chunk.length;
+                    if (bytes > (expected ?? asset.maxBytes)) return callback(assetError("MMF_ASSET_LENGTH"));
+                    if (prefix.length < 512) prefix = Buffer.concat([prefix, chunk.subarray(0, 512 - prefix.length)]);
+                    callback(null, chunk);
+                },
+                flush(callback) {
+                    if (!bytes || (expected !== null && bytes !== expected)) return callback(assetError("MMF_ASSET_LENGTH"));
+                    if (/^\s*<(?:!doctype\s+html|html|head|body)\b/i.test(prefix.toString("utf8"))) {
+                        return callback(assetError("MMF_ASSET_HTML"));
+                    }
+                    callback();
+                }
+            });
+        }
         handle = await fs.promises.open(output, "wx", 0o600);
-        await pipeline(response, handle.createWriteStream());
+        const destination = handle.createWriteStream();
+        if (verification) await pipeline(response, verification, destination, { signal });
+        else await pipeline(response, destination);
     } catch (error) {
         response.destroy();
         if (handle) {
@@ -69,11 +107,12 @@ async function saveAsset(response, output) {
     }
 }
 
-async function download({ purpose, url, output, accept, cookie }, request = makeRequest) {
+async function download({ purpose, url, output, accept, cookie, asset, signal }, request = makeRequest) {
     const accountCookie = scopedCookieHeader(cookie);
     let source = "initial";
     let visitedExternal = false;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+        signal?.throwIfAborted();
         let route;
         try {
             route = classifyDownload(purpose, url);
@@ -89,7 +128,7 @@ async function download({ purpose, url, output, accept, cookie }, request = make
         visitedExternal ||= !route.cookie;
         let response;
         try {
-            response = await request(route, { accept, cookie: route.cookie ? accountCookie : undefined });
+            response = await request(route, { accept, cookie: route.cookie ? accountCookie : undefined, signal });
         } catch (error) {
             if (error.code === "MMF_PRIVATE_NETWORK") {
                 throw policyError("non-public-destination", route.label, hop);
@@ -104,7 +143,8 @@ async function download({ purpose, url, output, accept, cookie }, request = make
                 if (!challenge && status === 403 && body && /(?:\/cdn-cgi\/challenge-platform\/|cf-chl-)/i.test(body)) {
                     challenge = "challenge";
                 }
-                return { status, challenge };
+                const retryAfter = response.headers["retry-after"];
+                return { status, challenge, ...(typeof retryAfter === "string" ? { retryAfter } : {}) };
             }
             if (response.headers["content-encoding"] && response.headers["content-encoding"] !== "identity") {
                 response.destroy();
@@ -122,10 +162,14 @@ async function download({ purpose, url, output, accept, cookie }, request = make
                 if (!record || String(record.id) !== modelId || typeof record.name !== "string") {
                     return { status: 422, challenge: "" };
                 }
-                const safe = scrubMetadata(record, { cookie: accountCookie }, { downloadRoutes: true });
+                const safe = scrubMetadata(record, { cookie: accountCookie }, { downloadRoutes: Boolean(output) });
+                if (!output) {
+                    const sources = Array.isArray(record.files?.items) ? record.files.items.map((row) => row?.download_url) : [];
+                    return { status, challenge, metadata: safe, sources };
+                }
                 await fs.promises.writeFile(output, JSON.stringify(safe), { flag: "wx", mode: 0o600 });
             } else {
-                await saveAsset(response, output);
+                await saveAsset(response, output, asset, signal);
             }
             return { status, challenge };
         }
