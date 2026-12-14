@@ -2,6 +2,7 @@ const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage } = require("ele
 const path = require("path");
 const fs = require("fs");
 const https = require("https");
+const { publicLookup } = require("./mmf-public-network");
 const { spawn, spawnSync } = require("child_process");
 const {
     openMmfLoginWindow,
@@ -11,6 +12,7 @@ const {
     probeMmfSessionCookies
 } = require("./mmf-auth");
 const { resolveOwnCatalog } = require("./mmf-catalog");
+const { CUSTOMER_PROFILE_URL, requestMmfJson } = require("./mmf-request-policy");
 
 const isWindows = process.platform === "win32";
 const isMac = process.platform === "darwin";
@@ -616,13 +618,12 @@ async function validateStoredMmfSession() {
     }
 
     try {
-        const meResponse = await requestJson("https://api-shop-manager.myminifactory.com/store/customers/me", {
+        const meResponse = await requestMmfJson(requestJson, "customer-profile", CUSTOMER_PROFILE_URL, {
             headers: {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:142.0) Gecko/20100101 Firefox/142.0",
                 Accept: "application/json",
                 Authorization: `Bearer ${medusaJwt}`,
-                "x-publishable-api-key": medusaPublishableKey,
-                Cookie: cookie
+                "x-publishable-api-key": medusaPublishableKey
             },
             timeoutMs: 15000
         });
@@ -2313,7 +2314,7 @@ function requestJson(url, options = {}) {
         : 2_000_000;
 
     return new Promise((resolve, reject) => {
-        const req = https.request(url, { method, headers }, (res) => {
+        const req = https.request(url, { method, headers, lookup: publicLookup, agent: false }, (res) => {
             let raw = "";
             let truncated = false;
 
@@ -2674,6 +2675,7 @@ function buildStepPlan(stepKey, rawConfig) {
             cwd: scriptRoot,
             env: {
                 MMF_COOKIE: cookie,
+                MMF_HTTP_ELECTRON: toBashScriptPath(process.execPath),
                 ...(medusaJwt ? { MMF_MEDUSA_JWT: medusaJwt } : {}),
                 ...(medusaPublishableKey ? { MMF_PUBLISHABLE_KEY: medusaPublishableKey } : {}),
                 MMF_DOWNLOAD_ROOT: downloadsPath,
@@ -2746,6 +2748,7 @@ function buildStepPlan(stepKey, rawConfig) {
             cwd: downloadsPath,
             env: {
                 MMF_COOKIE: cookie,
+                MMF_HTTP_ELECTRON: toBashScriptPath(process.execPath),
                 ...(medusaJwt ? { MMF_MEDUSA_JWT: medusaJwt } : {}),
                 ...(medusaPublishableKey ? { MMF_PUBLISHABLE_KEY: medusaPublishableKey } : {}),
                 MMF_CATEGORY_SELECTION_JSON: categorySelectionJson,

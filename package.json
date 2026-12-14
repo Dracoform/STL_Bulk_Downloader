@@ -21,6 +21,9 @@
     "asar": true,
     "asarUnpack": [
       "*.sh",
+      "electron/mmf-download.js",
+      "electron/mmf-request-policy.js",
+      "electron/mmf-public-network.js",
       "*.ps1",
       "build/**/*",
       "tools/**/*"

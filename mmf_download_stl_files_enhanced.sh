@@ -57,6 +57,7 @@ NC='\033[0m' # No Color
 # If you're missing cf_clearance, you'll get "enable Javascript" errors
 COOKIE="${MMF_COOKIE:-REPLACE_WITH_YOUR_ACTUAL_COOKIE_STRING}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/mmf-http.sh" || exit 90
 # ============================================================================
 
 # Configuration
@@ -98,15 +99,6 @@ DISK_MARGIN_MB_MODEL="${MMF_DISK_MARGIN_MB_MODEL:-1024}"
 UNKNOWN_FILE_ESTIMATE_MB="${MMF_UNKNOWN_FILE_ESTIMATE_MB:-64}"
 ZIP32_LIMIT_BYTES=4294967295
 ZIP64_RETRY_BYTES=3500000000
-# curl's own --retry treats HTTP 429/500/502/503/504 as transient and retries
-# them itself (2s delay by default) before this script ever sees the failure.
-# That silently re-hits the server 3x in a few seconds on a Cloudflare cooldown
-# -- the exact rapid-retry behavior that extends the cooldown window. The
-# script-level Cloudflare cooldown handling (see wait_out_cloudflare_cooldown)
-# is the intended retry/backoff for that case now, so curl-level retries
-# default to off; override via MMF_CURL_RETRIES if you want curl to also
-# retry on plain transient network errors.
-CURL_RETRIES="${MMF_CURL_RETRIES:-0}"
 MODEL_IDS_FILTER_RAW="${MMF_MODEL_IDS_FILTER:-}"
 
 # Two distinct transient conditions get mistaken for a dead cookie if lumped
@@ -133,10 +125,6 @@ DOWNLOAD_LAST_CURL_EXIT=0
 DOWNLOAD_LAST_HTTP_CODE=""
 DOWNLOAD_LAST_TMP_FILE=""
 DOWNLOAD_LAST_FAILURE_REASON=""
-DOWNLOAD_LAST_ORIGINAL_URL=""
-DOWNLOAD_LAST_SANITIZED_URL=""
-DOWNLOAD_LAST_URL_SANITIZATION_NOTE=""
-DOWNLOAD_LAST_URL_SANITIZATION_CHANGED=0
 DOWNLOAD_LAST_CF_MITIGATED=""
 DISK_CHECK_WARNED=0
 MODEL_IDS_FILTER_PADDED=""
@@ -166,102 +154,6 @@ trim_field() {
     value="${value%"${value##*[![:space:]]}"}"
 
     printf "%s" "$value"
-}
-
-sanitize_url() {
-    local raw_url="$1"
-    local sanitized_url=""
-    local transformed_url=""
-    local -a note_parts=()
-
-    DOWNLOAD_LAST_URL_SANITIZATION_NOTE=""
-    DOWNLOAD_LAST_URL_SANITIZATION_CHANGED=0
-
-    sanitized_url="$(trim_field "$raw_url")"
-    if [[ "$sanitized_url" != "$raw_url" ]]; then
-        note_parts+=("trimmed leading/trailing whitespace or CR/LF")
-    fi
-
-    transformed_url="$(printf "%s" "$sanitized_url" | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177')"
-    if [[ "$transformed_url" != "$sanitized_url" ]]; then
-        note_parts+=("removed invisible control characters")
-        sanitized_url="$transformed_url"
-    fi
-
-    if [[ -n "$sanitized_url" && "$sanitized_url" != "null" ]]; then
-        transformed_url="$sanitized_url"
-        transformed_url="${transformed_url// /%20}"
-        transformed_url="${transformed_url//\'/%27}"
-        transformed_url="${transformed_url//\"/%22}"
-        transformed_url="${transformed_url//</%3C}"
-        transformed_url="${transformed_url//>/%3E}"
-        transformed_url="${transformed_url//\\/%5C}"
-        transformed_url="${transformed_url//\`/%60}"
-        transformed_url="${transformed_url//\{/%7B}"
-        transformed_url="${transformed_url//\}/%7D}"
-        transformed_url="${transformed_url//|/%7C}"
-        transformed_url="${transformed_url//\^/%5E}"
-        transformed_url="${transformed_url//\[/%5B}"
-        transformed_url="${transformed_url//\]/%5D}"
-        transformed_url="${transformed_url//\(/%28}"
-        transformed_url="${transformed_url//\)/%29}"
-
-        if [[ "$transformed_url" != "$sanitized_url" ]]; then
-            note_parts+=("encoded unsafe URL characters")
-            sanitized_url="$transformed_url"
-        fi
-    fi
-
-    if [[ -z "$sanitized_url" || "$sanitized_url" == "null" ]]; then
-        note_parts+=("empty URL after sanitization")
-    fi
-
-    if [[ "$sanitized_url" =~ [[:space:]] ]]; then
-        note_parts+=("contains whitespace after sanitization")
-    fi
-
-    if [[ ! "$sanitized_url" =~ ^https?://[^/?#[:space:]]+ ]]; then
-        note_parts+=("URL must start with http(s):// and include a host")
-    fi
-
-    if [[ ${#note_parts[@]} -gt 0 ]]; then
-        local joined_notes="${note_parts[0]}"
-        local note_index=1
-        while [[ "$note_index" -lt "${#note_parts[@]}" ]]; do
-            joined_notes="${joined_notes}; ${note_parts[$note_index]}"
-            note_index=$((note_index + 1))
-        done
-        DOWNLOAD_LAST_URL_SANITIZATION_NOTE="$joined_notes"
-    fi
-
-    if [[ "$sanitized_url" != "$raw_url" ]]; then
-        DOWNLOAD_LAST_URL_SANITIZATION_CHANGED=1
-    fi
-
-    if [[ -z "$sanitized_url" || "$sanitized_url" == "null" ]]; then
-        return 1
-    fi
-
-    if [[ ! "$sanitized_url" =~ ^https?://[^/?#[:space:]]+ ]]; then
-        return 1
-    fi
-
-    if [[ "$sanitized_url" =~ [[:space:]] ]]; then
-        return 1
-    fi
-
-    printf "%s" "$sanitized_url"
-}
-
-print_url_debug() {
-    local context_label="$1"
-
-    echo -e "  ${CYAN}[URL-DEBUG] ${context_label}${NC}"
-    echo "    Original URL: ${DOWNLOAD_LAST_ORIGINAL_URL:-<empty>}"
-    echo "    Sanitized URL: ${DOWNLOAD_LAST_SANITIZED_URL:-<empty>}"
-    if [[ -n "$DOWNLOAD_LAST_URL_SANITIZATION_NOTE" ]]; then
-        echo "    URL adjustments: $DOWNLOAD_LAST_URL_SANITIZATION_NOTE"
-    fi
 }
 
 load_model_ids_filter() {
@@ -335,9 +227,7 @@ if [[ ! "$UNKNOWN_FILE_ESTIMATE_MB" =~ ^[0-9]+$ ]] || [[ "$UNKNOWN_FILE_ESTIMATE
     UNKNOWN_FILE_ESTIMATE_MB=64
 fi
 
-if [[ ! "$CURL_RETRIES" =~ ^[0-9]+$ ]]; then
-    CURL_RETRIES=2
-fi
+
 
 # Parse command line arguments
 if [[ "$1" == "--test" ]]; then
@@ -382,13 +272,6 @@ is_html_error() {
     fi
     
     return 1
-}
-
-# Function to display error page content
-show_error_content() {
-    local file="$1"
-    echo -e "${CYAN}Error page content (first 20 lines):${NC}"
-    head -20 "$file" | sed 's/^/  /'
 }
 
 # A Cloudflare interstitial ("Just a moment...", managed/JS challenge) is a timed
@@ -1200,67 +1083,32 @@ download_file_with_guards() {
     local context_label="$4"
     local logical_name="$5"
     local tmp_path="${output_path}.part"
-    local headers_path="${output_path}.headers"
-    local sanitized_download_url=""
+    local purpose="$6"
+    local result
 
     DOWNLOAD_LAST_CURL_EXIT=0
     DOWNLOAD_LAST_HTTP_CODE=""
     DOWNLOAD_LAST_TMP_FILE="$tmp_path"
     DOWNLOAD_LAST_FAILURE_REASON=""
-    DOWNLOAD_LAST_ORIGINAL_URL="$download_url"
-    DOWNLOAD_LAST_SANITIZED_URL=""
-    DOWNLOAD_LAST_URL_SANITIZATION_NOTE=""
-    DOWNLOAD_LAST_URL_SANITIZATION_CHANGED=0
     DOWNLOAD_LAST_CF_MITIGATED=""
-
-    if ! sanitized_download_url="$(sanitize_url "$download_url")"; then
-        DOWNLOAD_LAST_CURL_EXIT=3
-        DOWNLOAD_LAST_HTTP_CODE="000"
-        DOWNLOAD_LAST_TMP_FILE=""
-        rm -f "$tmp_path"
-        echo -e "  ${RED}[URL-ERROR] Invalid URL for ${context_label}${NC}"
-        print_url_debug "Rejected before curl"
-        return 3
-    fi
-
-    DOWNLOAD_LAST_SANITIZED_URL="$sanitized_download_url"
-    if [[ "$DOWNLOAD_LAST_URL_SANITIZATION_CHANGED" -eq 1 ]]; then
-        print_url_debug "Sanitized before curl"
-    fi
-
-    rm -f "$tmp_path" "$headers_path"
 
     if ! ensure_min_free_space "$output_path" "$MIN_FREE_SPACE_MB" "$context_label"; then
         DOWNLOAD_LAST_CURL_EXIT=23
         return 23
     fi
 
-    DOWNLOAD_LAST_HTTP_CODE="$(curl --silent --show-error -L \
-        -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:142.0) Gecko/20100101 Firefox/142.0" \
-        -H "Accept: $accept_header" \
-        -H "Cookie: $COOKIE" \
-        --compressed \
-        --retry "$CURL_RETRIES" \
-        --retry-delay 2 \
-        -D "$headers_path" \
-        -w "%{http_code}" \
-        "$sanitized_download_url" \
-        -o "$tmp_path")"
+    rm -f "$tmp_path"
+    result="$(mmf_http_download "$purpose" "$download_url" "$tmp_path" "$accept_header")"
     DOWNLOAD_LAST_CURL_EXIT=$?
+    read -r DOWNLOAD_LAST_HTTP_CODE DOWNLOAD_LAST_CF_MITIGATED <<< "$result"
 
-    # cf-mitigated is the only reliable signal that Cloudflare (not MyMiniFactory's
-    # own app-level throttle) issued this response. -L means the header dump can
-    # contain one block per redirect hop; the LAST cf-mitigated line reflects the
-    # final response actually being evaluated below.
-    if [[ -f "$headers_path" ]]; then
-        DOWNLOAD_LAST_CF_MITIGATED="$(grep -i '^cf-mitigated:' "$headers_path" | tail -1 | cut -d':' -f2- | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-        rm -f "$headers_path"
+    if [[ "$DOWNLOAD_LAST_CURL_EXIT" -eq 90 ]]; then
+        rm -f "$tmp_path"
+        emit_asset_progress_unit "${model_id:-unknown}" "download" "blocked"
+        exit 90
     fi
 
     if [[ "$DOWNLOAD_LAST_CURL_EXIT" -ne 0 ]]; then
-        if [[ "$DOWNLOAD_LAST_CURL_EXIT" -eq 3 ]]; then
-            print_url_debug "curl exit 3 while ${context_label}"
-        fi
         if [[ "$DOWNLOAD_LAST_CURL_EXIT" -eq 23 ]]; then
             log_disk_context "$(dirname "$output_path")" "curl exit 23 (often disk full) while ${context_label}" ""
         fi
@@ -1825,6 +1673,7 @@ model_has_sanitized_filename_collisions() {
             continue
         fi
 
+        raw_filename="$(printf '%s' "$raw_filename" | "$JQ_CMD" -Rr '@base64d')"
         sanitized_name="$(sanitize_filename "$(trim_field "$raw_filename")")"
         if [[ -z "$sanitized_name" ]]; then
             continue
@@ -2720,7 +2569,7 @@ download_model_images() {
     local model_id="$3"
 
     local image_data
-    image_data=$($JQ_CMD -r '.images[]? | "\((.is_primary // false) | tostring)|\(.original.url // "")"' "$source_json" 2>/dev/null)
+    image_data=$($JQ_CMD -r '.images[]? | "\((.is_primary // false) | tostring)|\((.original.url // "") | @base64)"' "$source_json" 2>/dev/null)
 
     if [[ -z "$image_data" ]]; then
         echo -e "  ${YELLOW}! No images with original URL found${NC}"
@@ -2733,6 +2582,7 @@ download_model_images() {
     local image_index=0
 
     while IFS='|' read -r is_primary image_url; do
+        image_url="$(decode_download_url "$image_url")"
         if [[ -z "$image_url" ]]; then
             continue
         fi
@@ -2740,7 +2590,6 @@ download_model_images() {
         image_index=$((image_index + 1))
         total_downloads=$((total_downloads + 1))
 
-        image_url="$(trim_field "$image_url")"
         local url_without_query="${image_url%%\?*}"
         local original_name
         original_name=$(basename "$url_without_query")
@@ -2780,11 +2629,11 @@ download_model_images() {
         local output_path
         output_path=$(unique_output_path "$images_dir" "$target_name")
 
-        echo -e "  ${YELLOW}Downloading image: $(basename "$output_path")${NC}"
+        echo -e "  ${YELLOW}Downloading image $image_index${NC}"
 
         local app_throttle_attempts=0
         while true; do
-            if download_file_with_guards "$image_url" "$output_path" "image/*,*/*;q=0.8" "downloading image $(basename "$output_path")" "$(basename "$output_path")"; then
+            if download_file_with_guards "$image_url" "$output_path" "image/*,*/*;q=0.8" "downloading image $image_index" "image_$image_index" image; then
                 local image_size
                 image_size=$(get_file_size "$output_path")
                 echo -e "  ${GREEN}[OK] Downloaded image $(basename "$output_path") (${image_size} bytes)${NC}"
@@ -2927,7 +2776,7 @@ try_whole_model_archive() {
     echo -e "  ${YELLOW}Trying whole-model archive (1 request)...${NC}"
 
     while true; do
-        if download_file_with_guards "$archive_url" "$archive_path" "application/zip" "fetching whole-model archive for model $model_id" "$(basename "$archive_path")"; then
+        if download_file_with_guards "$archive_url" "$archive_path" "application/zip" "fetching whole-model archive for model $model_id" "$(basename "$archive_path")" whole-model; then
             break
         fi
 
@@ -3327,14 +3176,14 @@ if [[ "$TEST_MODE" == true ]]; then
     # Find first JSON file with download URLs
     for json_file in "${model_json_files[@]}"; do
         model_id=$(basename "$json_file" | sed 's/model_//; s/.json//')
-        test_line=$($JQ_CMD -r '.files.items[]? | select(.download_url != null and .download_url != "") | "\(.filename // "")|\(.download_url // "")|\(.size // "")"' "$json_file" 2>/dev/null | head -1)
+        test_line=$($JQ_CMD -r '.files.items[]? | select(.download_url != null and .download_url != "") | "\((.filename // "") | @base64)|\((.download_url // "") | @base64)|\(.size // "")"' "$json_file" 2>/dev/null | head -1)
 
         if [[ -n "$test_line" ]]; then
             echo -e "${BLUE}Testing with model $model_id${NC}"
             
             # Get first file from this model
-            filename="$(trim_field "$(echo "$test_line" | cut -d'|' -f1)")"
-            download_url="$(trim_field "$(echo "$test_line" | cut -d'|' -f2)")"
+            filename="$(printf '%s' "$test_line" | cut -d'|' -f1 | "$JQ_CMD" -Rr '@base64d')"
+            download_url="$(decode_download_url "$(printf '%s' "$test_line" | cut -d'|' -f2)")"
             test_file_size_meta="$(metadata_size_to_bytes "$(trim_field "$(echo "$test_line" | cut -d'|' -f3)")")"
 
             if ! ensure_model_download_plan "$json_file" "$model_id" "."; then
@@ -3356,7 +3205,7 @@ if [[ "$TEST_MODE" == true ]]; then
 
             app_throttle_attempts=0
             while true; do
-                if download_file_with_guards "$download_url" "$test_file" "application/octet-stream" "running test mode download" "$(basename "$test_file")"; then
+                if download_file_with_guards "$download_url" "$test_file" "application/octet-stream" "running test mode download" "$(basename "$test_file")" test; then
                     file_size=$(get_file_size "$test_file")
                     echo -e "${GREEN}[OK] TEST PASSED${NC}"
                     echo -e "  Successfully downloaded ${CYAN}$filename${NC} (${file_size} bytes)"
@@ -3392,7 +3241,6 @@ if [[ "$TEST_MODE" == true ]]; then
                     echo -e "${RED}[FAIL] TEST FAILED${NC}"
                     echo -e "${RED}Downloaded file is an HTML error page, not the actual file${NC}"
                     echo ""
-                    show_error_content "$DOWNLOAD_LAST_TMP_FILE"
                     echo ""
                     echo -e "${YELLOW}Common causes:${NC}"
                     echo "  1. Cookie expired - get a fresh cookie from browser"
@@ -3554,7 +3402,7 @@ for json_file in "${model_json_files[@]}"; do
     fi
 
     # Extract downloadable files from metadata
-    download_data=$($JQ_CMD -r '.files.items[]? | "\(.filename // "")|\(.download_url // "")|\(.size // "")"' "$json_file" 2>/dev/null)
+    download_data=$($JQ_CMD -r '.files.items[]? | "\((.filename // "") | @base64)|\((.download_url // "") | @base64)|\(.size // "")"' "$json_file" 2>/dev/null)
 
     if [[ -z "$download_data" ]]; then
         echo -e "${YELLOW}  ! No STL/ZIP file URLs found in metadata. Skipping model output.${NC}"
@@ -3603,9 +3451,9 @@ for json_file in "${model_json_files[@]}"; do
                 continue
             fi
 
-            filename="$(trim_field "$filename")"
+            filename="$(printf '%s' "$filename" | "$JQ_CMD" -Rr '@base64d')"
+            download_url="$(decode_download_url "$download_url")"
             filename=$(sanitize_filename "$filename")
-            download_url="$(trim_field "$download_url")"
             file_size_meta="$(metadata_size_to_bytes "$(trim_field "$file_size_meta")")"
 
             if [[ -z "$download_url" || "$download_url" == "null" ]]; then
@@ -3666,7 +3514,7 @@ for json_file in "${model_json_files[@]}"; do
 
             app_throttle_attempts=0
             while true; do
-                if download_file_with_guards "$download_url" "$output_file" "application/octet-stream" "downloading file $(basename "$output_file")" "$(basename "$output_file")"; then
+                if download_file_with_guards "$download_url" "$output_file" "application/octet-stream" "downloading file $(basename "$output_file")" "$(basename "$output_file")" file; then
                     file_size=$(get_file_size "$output_file")
                     echo -e "  ${GREEN}[OK] Downloaded $(basename "$output_file") (${file_size} bytes)${NC}"
                     successful_downloads=$((successful_downloads + 1))
@@ -3718,9 +3566,6 @@ for json_file in "${model_json_files[@]}"; do
                     if is_html_error "$DOWNLOAD_LAST_TMP_FILE"; then
                         echo -e "  ${RED}[FAIL] Failed: Downloaded HTML error page instead of file${NC}"
 
-                        if [[ $consecutive_failures -eq 0 ]]; then
-                            show_error_content "$DOWNLOAD_LAST_TMP_FILE"
-                        fi
                     else
                         echo -e "  ${RED}[FAIL] Failed validation for $(basename "$output_file")${NC}"
                     fi

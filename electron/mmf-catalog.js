@@ -1,5 +1,6 @@
+const { CUSTOMER_PROFILE_URL, OBJECT_PREVIEWS_URL, requestMmfJson } = require("./mmf-request-policy");
+
 const MMF_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:142.0) Gecko/20100101 Firefox/142.0";
-const OBJECT_PREVIEWS_URL = "https://www.myminifactory.com/api/data-library/objectPreviews";
 const CATALOG_LOAD_MODES = ["listing", "library", "creator"];
 const PREVIEW_PROCESS_CHUNK_SIZE = 400;
 
@@ -336,7 +337,14 @@ async function fetchJson(requestJson, url, cookie, extraHeaders = {}, requestOpt
 
 async function fetchObjectPreviewsPage(requestJson, cookie, query = "", requestOptions = {}) {
     const suffix = query ? (query.startsWith("?") ? query : `?${query}`) : "";
-    return fetchJson(requestJson, `${OBJECT_PREVIEWS_URL}${suffix}`, cookie, {}, requestOptions);
+    return requestMmfJson(requestJson, "object-previews", `${OBJECT_PREVIEWS_URL}${suffix}`, {
+        ...requestOptions,
+        headers: {
+            "User-Agent": MMF_USER_AGENT,
+            Accept: "application/json",
+            Cookie: cookie
+        }
+    });
 }
 
 async function fetchAllObjectPreviews(
@@ -612,13 +620,12 @@ async function resolveOwnCatalog({
         message: "Verifying MyMiniFactory account…"
     });
 
-    const meResponse = await requestJson("https://api-shop-manager.myminifactory.com/store/customers/me", {
+    const meResponse = await requestMmfJson(requestJson, "customer-profile", CUSTOMER_PROFILE_URL, {
         headers: {
             "User-Agent": MMF_USER_AGENT,
             Accept: "application/json",
             Authorization: `Bearer ${medusaJwt}`,
-            "x-publishable-api-key": medusaPublishableKey,
-            Cookie: cookie
+            "x-publishable-api-key": medusaPublishableKey
         }
     });
 

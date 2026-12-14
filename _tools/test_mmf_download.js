@@ -1,0 +1,165 @@
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { spawnSync } = require("node:child_process");
+const { mkdtemp, readFile, rm, writeFile } = require("node:fs/promises");
+const { tmpdir } = require("node:os");
+const path = require("node:path");
+const { Readable } = require("node:stream");
+const { download } = require("../electron/mmf-download");
+const { publicLookup } = require("../electron/mmf-public-network");
+
+const whole = "https://www.myminifactory.com/download/123";
+const individual = whole + "?downloadfile=example.stl";
+const signature = "/fixtures/generated-zips/example.zip?exp=1&sig=a%2Bb%2f+%20&second=ok&second=%2F";
+const signed = "https://dlcc.myminifactory.com" + signature;
+const image = "https://dl4.myminifactory.com/object-images/example.jpg";
+const cookie = "fixture-cookie";
+
+function dispatch(responses, calls) {
+    return async (route, options) => {
+        calls.push({ target: route.target, host: route.url.hostname, cookie: options.cookie });
+        assert.ok(responses.length, "Unexpected network hop");
+        const { status, location } = responses.shift();
+        return Object.assign(Readable.from(["fixture-bytes"]), {
+            statusCode: status,
+            headers: location ? { location } : {}
+        });
+    };
+}
+
+test("documented same-origin and signed redirects preserve the exact request target", async (t) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "mmf-fixture-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const output = path.join(dir, "bytes");
+    const calls = [];
+    const result = await download({ purpose: "whole-model", url: whole, cookie, output, accept: "application/zip" },
+        dispatch([
+            { status: 302, location: "/download/124" },
+            { status: 302, location: signed },
+            { status: 200 }
+        ], calls));
+
+    assert.deepEqual(calls, [
+        { host: "www.myminifactory.com", target: "/download/123", cookie },
+        { host: "www.myminifactory.com", target: "/download/124", cookie },
+        { host: "dlcc.myminifactory.com", target: signature, cookie: undefined }
+    ]);
+    assert.equal(result.status, 200);
+    assert.equal(await readFile(output, "utf8"), "fixture-bytes");
+});
+
+test("metadata, file, workflow test and public preview requests use their designated routes", async (t) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "mmf-fixture-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    for (const [purpose, url, expectedCookie] of [
+        ["metadata", "https://www.myminifactory.com/api/v2/objects/123", cookie],
+        ["file", individual, cookie],
+        ["test", individual, cookie],
+        ["image", image, undefined],
+        ["file", signed, undefined]
+    ]) {
+        const calls = [];
+        const output = path.join(dir, `${purpose}-${expectedCookie ? "account" : "external"}`);
+        await download({ purpose, url, output, cookie }, dispatch([{ status: 200 }], calls));
+        assert.equal(calls[0].cookie, expectedCookie);
+    }
+});
+
+test("unapproved and malformed redirects never reach the next request or leak the target", async () => {
+    for (const location of [
+        "https://example.invalid/?sig=hidden",
+        "https://127.0.0.1/?sig=hidden",
+        "https://192.168.10.1/?sig=hidden",
+        "http://dlcc.myminifactory.com" + signature,
+        "https://dlcc.myminifactory.com:8443" + signature,
+        "https://user@dlcc.myminifactory.com" + signature,
+        "https://[bad-url]/",
+        "//dlcc.myminifactory.com" + signature,
+        "https://dlcc.myminifactory.com/undocumented/?exp=1&sig=hidden",
+        image
+    ]) {
+        const calls = [];
+        await assert.rejects(download({ purpose: "whole-model", url: whole, cookie },
+            dispatch([{ status: 302, location }], calls)), (error) => {
+            assert.equal(error.code, "MMF_DESTINATION_BLOCKED");
+            assert.match(error.message, /route=mmf-account, hop=1/);
+            assert.doesNotMatch(error.message, /sig=|:\/\/|hidden/);
+            return true;
+        });
+        assert.equal(calls.length, 1);
+    }
+    await assert.rejects(download({ purpose: "file", url: "https://example.invalid/" },
+        dispatch([], [])), { code: "MMF_DESTINATION_BLOCKED" });
+});
+
+test("bounds loops and prevents returning from an external host to a credentialed route", async () => {
+    const calls = [];
+    await assert.rejects(download({ purpose: "whole-model", url: whole, cookie },
+        dispatch(Array.from({ length: 6 }, () => ({ status: 302, location: whole })), calls)), /redirect-limit/);
+    assert.equal(calls.length, 6);
+    calls.length = 0;
+    await assert.rejects(download({ purpose: "whole-model", url: whole, cookie },
+        dispatch([{ status: 302, location: signed }, { status: 302, location: whole }], calls)),
+    /external-to-account/);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].cookie, undefined);
+});
+
+test("public resolver pins checked records and rejects private or mixed answers", async () => {
+    const record = (address, family) => ({ address, family });
+    const check = (entries) => new Promise((resolve, reject) => {
+        publicLookup("www.myminifactory.com", { all: true }, (error, records) => {
+            if (error) {
+                reject(error);
+            } else {
+                resolve(records);
+            }
+        }, (_host, _options, callback) => callback(null, entries));
+    });
+    const publicAddress = record("93.184.216.34", 4);
+    assert.deepEqual(await check([publicAddress]), [publicAddress]);
+    for (const privateAddress of [
+        record("127.0.0.1", 4), record("10.20.30.40", 4), record("169.254.169.254", 4),
+        record("::ffff:127.0.0.1", 6), record("fc00::1", 6), record("fe80::1", 6)
+    ]) {
+        await assert.rejects(check([publicAddress, privateAddress]), { code: "MMF_PRIVATE_NETWORK" });
+    }
+});
+
+test("shell bridge reports blocked transfer as incomplete and keeps signed URLs out of diagnostics", () => {
+    const script = path.resolve(__dirname, "../mmf-http.sh");
+    const result = spawnSync("bash", ["-c", 'source "$1"; mmf_http_download file "$2" "$3" application/octet-stream',
+        "fixture", script, "https://example.invalid/?sig=hidden-fixture-value", "unused-output"], {
+        encoding: "utf8",
+        env: { ...process.env, SCRIPT_DIR: path.dirname(script), COOKIE: cookie, MMF_HTTP_ELECTRON: "" }
+    });
+    assert.equal(result.status, 90);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /Download incomplete: unapproved-destination/);
+    assert.doesNotMatch(result.stderr, /fixture-cookie|sig=|hidden-fixture-value/);
+});
+
+test("Step 2 test mode exits incomplete on a denied asset without echoing its URL", async (t) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "mmf-workflow-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    await writeFile(path.join(dir, "model_123.json"), JSON.stringify({
+        id: 123,
+        files: { items: [{ filename: "fixture.stl", size: 2, download_url: "https://example.invalid/?sig=hidden-value" }] }
+    }));
+    const script = path.resolve(__dirname, "../mmf_download_stl_files_enhanced.sh");
+    const result = spawnSync("bash", [script, "--test"], {
+        encoding: "utf8",
+        cwd: dir,
+        env: {
+            ...process.env,
+            MMF_HTTP_ELECTRON: "",
+            MMF_COOKIE: "PHPSESSID=fixture; cf_clearance=fixture",
+            MMF_MIN_FREE_SPACE_MB: "0",
+            MMF_DISK_MARGIN_MB_PER_FILE: "0",
+            MMF_DISK_MARGIN_MB_MODEL: "0"
+        }
+    });
+    assert.equal(result.status, 90, result.stderr + result.stdout);
+    assert.match(result.stderr, /Download incomplete: unapproved-destination/);
+    assert.doesNotMatch(result.stdout + result.stderr, /hidden-value|TEST PASSED/);
+});

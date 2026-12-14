@@ -34,17 +34,9 @@ emit_progress_event() {
 COOKIE="${MMF_COOKIE:-REPLACE_WITH_YOUR_ACTUAL_COOKIE_STRING}"
 METADATA_DELAY_SEC="${MMF_METADATA_DELAY_SEC:-6}"
 METADATA_MIN_FREE_MB="${MMF_METADATA_MIN_FREE_MB:-512}"
-# curl's own --retry treats HTTP 429/500/502/503/504 as transient and retries
-# them itself (2s delay by default) before this script ever sees the failure.
-# That silently re-hits the server 3x in a few seconds on a Cloudflare cooldown
-# -- the exact rapid-retry behavior that extends the cooldown window. The
-# script-level Cloudflare cooldown handling (see wait_out_cloudflare_cooldown)
-# is the intended retry/backoff for that case now, so curl-level retries
-# default to off; override via MMF_METADATA_CURL_RETRIES if you want curl to
-# also retry on plain transient network errors.
-METADATA_CURL_RETRIES="${MMF_METADATA_CURL_RETRIES:-0}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$SCRIPT_DIR/mmf-http.sh" || exit 90
 MODEL_IDS_FILE="${MMF_MODEL_IDS_PATH:-${SCRIPT_DIR}/model_ids.txt}"
 DOWNLOAD_ROOT="${MMF_DOWNLOAD_ROOT:-${SCRIPT_DIR}/downloads}"
 
@@ -79,9 +71,7 @@ if [[ ! "$METADATA_MIN_FREE_MB" =~ ^[0-9]+$ ]]; then
     METADATA_MIN_FREE_MB=512
 fi
 
-if [[ ! "$METADATA_CURL_RETRIES" =~ ^[0-9]+$ ]]; then
-    METADATA_CURL_RETRIES=2
-fi
+
 
 resolve_jq_cmd() {
     if command -v jq >/dev/null 2>&1; then
@@ -334,41 +324,18 @@ download_metadata_once() {
     local model_id="$1"
     local output_file="$2"
     local tmp_file="${output_file}.part"
-    local headers_file="${output_file}.headers"
-
-    rm -f "$tmp_file" "$headers_file"
+    local result
     DOWNLOAD_HTTP_CODE=""
-    DOWNLOAD_CURL_EXIT=0
     DOWNLOAD_CF_MITIGATED=""
+    rm -f "$tmp_file"
 
-    DOWNLOAD_HTTP_CODE="$(curl --silent --show-error \
-        -H "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:142.0) Gecko/20100101 Firefox/142.0" \
-        -H "Accept: application/json" \
-        -H "Accept-Language: en-US,en;q=0.5" \
-        -H "Accept-Encoding: gzip, deflate, br, zstd" \
-        -H "Referer: https://www.myminifactory.com/api-doc/index.html" \
-        -H "Connection: keep-alive" \
-        -H "Cookie: $COOKIE" \
-        -H "Sec-Fetch-Dest: empty" \
-        -H "Sec-Fetch-Mode: cors" \
-        -H "Sec-Fetch-Site: same-origin" \
-        -H "Priority: u=0" \
-        --compressed \
-        --retry "$METADATA_CURL_RETRIES" \
-        --retry-delay 2 \
-        -D "$headers_file" \
-        -w "%{http_code}" \
-        "https://www.myminifactory.com/api/v2/objects/$model_id" \
-        -o "$tmp_file")"
+    result="$(mmf_http_download metadata "https://www.myminifactory.com/api/v2/objects/$model_id" "$tmp_file" "application/json")"
     DOWNLOAD_CURL_EXIT=$?
-
-    # cf-mitigated is the only reliable signal that Cloudflare (not MyMiniFactory's
-    # own app-level throttle) issued this response. -L is not used here, so the
-    # header dump is just the one response's headers.
-    if [[ -f "$headers_file" ]]; then
-        DOWNLOAD_CF_MITIGATED="$(grep -i '^cf-mitigated:' "$headers_file" | tail -1 | cut -d':' -f2- | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
-        rm -f "$headers_file"
+    if [[ "$DOWNLOAD_CURL_EXIT" -eq 90 ]]; then
+        rm -f "$tmp_file"
+        exit 90
     fi
+    read -r DOWNLOAD_HTTP_CODE DOWNLOAD_CF_MITIGATED <<< "$result"
 }
 
 cleanup_orphan_metadata_parts() {
