@@ -6,6 +6,7 @@ const { createDesktopIpcRegistrar, protectDesktopNavigation } = require("./deskt
 const fs = require("fs");
 const https = require("https");
 const { classifyAccountCheck, sessionResult } = require("./session-check");
+const { createWorkflowLogFilter } = require("./workflow-diagnostics");
 const { publicLookup } = require("./mmf-public-network");
 const { buildWorkflowEnvironment, writeWorkflowCredential } = require("./workflow-environment");
 const { spawn, spawnSync } = require("child_process");
@@ -2076,19 +2077,6 @@ function parseBoolean(value, fallback = false) {
     return fallback;
 }
 
-function compactPreview(value, maxLength = 220) {
-    if (typeof value !== "string") {
-        return "";
-    }
-
-    const singleLine = value.replace(/\s+/g, " ").trim();
-    if (singleLine.length <= maxLength) {
-        return singleLine;
-    }
-
-    return `${singleLine.slice(0, maxLength)}...`;
-}
-
 function requestJson(url, options = {}) {
     const headers = options.headers && typeof options.headers === "object"
         ? options.headers
@@ -2218,7 +2206,7 @@ async function resolveOwnModelIds(rawConfig) {
     } catch (error) {
         return {
             ok: false,
-            message: `Failed to resolve owned model IDs: ${String(error.message || error)}`
+            message: "Could not complete the catalog request."
         };
     }
 }
@@ -2300,29 +2288,22 @@ function startProcessRun(plan) {
         warnings: plan.warnings || []
     });
 
-    const handleOutput = (stream, chunk) => {
-        const text = chunk.toString("utf8");
-        emitWorkflowLog(runId, stream, text);
-
-    };
-
-    child.stdout.on("data", (chunk) => {
-        handleOutput("stdout", chunk);
-    });
-
-    child.stderr.on("data", (chunk) => {
-        handleOutput("stderr", chunk);
-    });
+    const stdout = createWorkflowLogFilter(plan.cookie, (text) => emitWorkflowLog(runId, "stdout", text));
+    const stderr = createWorkflowLogFilter(plan.cookie, (text) => emitWorkflowLog(runId, "stderr", text));
+    child.stdout.on("data", stdout.push);
+    child.stderr.on("data", stderr.push);
 
     child.on("error", (error) => {
         emitWorkflowState({
             type: "error",
             runId,
-            message: String(error.message || error)
+            message: error.code === "ENOENT" ? "The workflow executable was not found." : "The workflow executable could not be started."
         });
     });
 
     child.on("close", (code, signal) => {
+        stdout.end();
+        stderr.end();
         const wasStopped = runRecord.stopRequested;
         if (activeRun && activeRun.runId === runId) {
             activeRun = null;
@@ -2917,7 +2898,7 @@ handleDesktopIpc("desktop:open-mmf-login", async () => {
     } catch (error) {
         return {
             ok: false,
-            message: `Failed to open MyMiniFactory window: ${String(error.message || error)}`
+            message: "Could not open the MyMiniFactory sign-in window."
         };
     }
 });
