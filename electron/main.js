@@ -5,6 +5,7 @@ const { createDesktopCredentialStore, withoutSecrets, credentialScope, scopePref
 const { createDesktopIpcRegistrar, protectDesktopNavigation } = require("./desktop-ipc");
 const fs = require("fs");
 const https = require("https");
+const { classifyAccountCheck, sessionResult } = require("./session-check");
 const { publicLookup } = require("./mmf-public-network");
 const { buildWorkflowEnvironment, writeWorkflowCredential } = require("./workflow-environment");
 const { spawn, spawnSync } = require("child_process");
@@ -421,104 +422,22 @@ function getRateLimitEnv() {
     };
 }
 
-function clearSavedMmfSession() {
-    const current = loadSettingsFromDisk();
-    const hadSession = Boolean(
-        current.cookie
-        || current.medusaJwt
-        || current.medusaPublishableKey
-        || current.mmfUsername
-    );
-
-    if (!hadSession) {
-        return false;
-    }
-
-    desktopCredentials.clearSession();
-    saveSettingsToDisk({
-        cookie: "",
-        medusaJwt: "",
-        medusaPublishableKey: "",
-        mmfUsername: "",
-        sessionCapturedAt: ""
-    });
-
-    clearMmfBrowserSession().catch(() => {
-        // Best-effort; settings were already cleared.
-    });
-
-    return true;
-}
-
-function clearSavedCookie() {
-    return clearSavedMmfSession();
-}
-
-function looksLikeCookieExpiration(text) {
-    if (!text) {
-        return false;
-    }
-
-    const normalized = text.toLowerCase();
-
-    // A Cloudflare challenge cooldown or MyMiniFactory's own app-level throttle
-    // are timed rate limits, not a dead session — the workflow scripts wait them
-    // out and log it explicitly with this exact phrase (see
-    // wait_out_cloudflare_cooldown / wait_out_app_throttle). Don't let that log
-    // line (or the word "cloudflare" on its own, which also appears in benign
-    // Cloudflare-branded pages) be mistaken for an expired cookie and wipe a
-    // perfectly good saved session out from under an unattended run.
-    if (normalized.includes("not an expired cookie")) {
-        return false;
-    }
-
-    const patterns = [
-        "enable javascript",
-        "all downloads redirect to login",
-        "cookie expired",
-        "missing cf_clearance",
-        "session logged out",
-        "http 401",
-        "http 403",
-        "unauthorized",
-        "invalid token",
-        "authentication required",
-        "please log in",
-        "please login",
-        "access denied"
-    ];
-
-    return patterns.some((pattern) => normalized.includes(pattern));
-}
-
 async function validateStoredMmfSession() {
+    const revision = sessionRevision;
     const saved = loadSettingsFromDisk();
-    const cookie = normalizeCookie(saved.cookie || "");
-    const medusaJwt = normalizeMedusaJwt(saved.medusaJwt || "");
-    const medusaPublishableKey = normalizePublishableKey(saved.medusaPublishableKey || "");
+    const cookie = scopedCookieHeader(saved.cookie);
+    const medusaJwt = normalizeMedusaJwt(saved.medusaJwt);
+    const medusaPublishableKey = normalizePublishableKey(saved.medusaPublishableKey);
 
     if (!cookie) {
-        return {
-            ok: true,
-            valid: false,
-            reason: "missing",
-            message: "No MMF session saved."
-        };
+        return sessionResult("missing", "No usable MMF session. Sign in and capture a session.");
     }
-
     if (!medusaJwt || !medusaPublishableKey) {
-        return {
-            ok: true,
-            valid: true,
-            partial: true,
-            reason: "partial",
-            message: "Cookie OK. JWT or publishable key still missing for auto-load.",
-            sessionCapturedAt: saved.sessionCapturedAt || ""
-        };
+        return sessionResult("partial", "Account verification still requires a JWT and publishable key.", { partial: true });
     }
 
     try {
-        const meResponse = await requestMmfJson(requestJson, "customer-profile", CUSTOMER_PROFILE_URL, {
+        const response = await requestMmfJson(requestJson, "customer-profile", CUSTOMER_PROFILE_URL, {
             headers: {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:142.0) Gecko/20100101 Firefox/142.0",
                 Accept: "application/json",
@@ -527,45 +446,12 @@ async function validateStoredMmfSession() {
             },
             timeoutMs: 15000
         });
-
-        if (meResponse.statusCode === 401 || meResponse.statusCode === 403) {
-            clearSavedMmfSession();
-            return {
-                ok: true,
-                valid: false,
-                expired: true,
-                reason: "api-rejected",
-                message: `MMF session expired (HTTP ${meResponse.statusCode}). Sign in and capture again.`
-            };
+        if (staleSession(revision)) {
+            return sessionResult("stale", "The session changed during verification.");
         }
-
-        if (meResponse.statusCode !== 200) {
-            return {
-                ok: true,
-                valid: true,
-                partial: true,
-                reason: "api-unreachable",
-                message: `Could not verify session online (HTTP ${meResponse.statusCode}). Local cookie still present.`,
-                sessionCapturedAt: saved.sessionCapturedAt || ""
-            };
-        }
-
-        return {
-            ok: true,
-            valid: true,
-            reason: "ok",
-            message: "MMF session looks valid.",
-            sessionCapturedAt: saved.sessionCapturedAt || ""
-        };
-    } catch (error) {
-        return {
-            ok: true,
-            valid: true,
-            partial: true,
-            reason: "offline",
-            message: `Offline check only (API error: ${String(error.message || error)}).`,
-            sessionCapturedAt: saved.sessionCapturedAt || ""
-        };
+        return { ...classifyAccountCheck(response, saved.mmfAccountId), sessionCapturedAt: saved.sessionCapturedAt };
+    } catch (_error) {
+        return sessionResult("unknown", "The account check could not be completed.");
     }
 }
 
@@ -2400,10 +2286,7 @@ function startProcessRun(plan) {
         label: plan.label,
         commandLine: [plan.command, ...plan.args].join(" "),
         cwd: plan.cwd,
-        stepKey: plan.stepKey,
-        cookieInUse: Boolean(plan.cookie),
-        cookieExpiredNotified: false,
-        outputTail: ""
+        stepKey: plan.stepKey
     };
 
     activeRun = runRecord;
@@ -2421,26 +2304,6 @@ function startProcessRun(plan) {
         const text = chunk.toString("utf8");
         emitWorkflowLog(runId, stream, text);
 
-        runRecord.outputTail = `${runRecord.outputTail}${text}`.slice(-3000);
-
-        const cookieSensitiveStep = runRecord.stepKey === "step1"
-            || runRecord.stepKey === "step2-test"
-            || runRecord.stepKey === "step2-full";
-
-        if (
-            runRecord.cookieInUse
-            && cookieSensitiveStep
-            && !runRecord.cookieExpiredNotified
-            && looksLikeCookieExpiration(runRecord.outputTail)
-        ) {
-            runRecord.cookieExpiredNotified = true;
-            clearSavedMmfSession();
-            emitWorkflowState({
-                type: "cookie-expired",
-                runId,
-                message: "MMF session expired during the run. Sign in and capture a fresh session."
-            });
-        }
     };
 
     child.stdout.on("data", (chunk) => {
