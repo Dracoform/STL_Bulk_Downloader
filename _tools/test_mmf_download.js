@@ -13,7 +13,7 @@ const individual = whole + "?downloadfile=example.stl";
 const signature = "/fixtures/generated-zips/example.zip?exp=1&sig=a%2Bb%2f+%20&second=ok&second=%2F";
 const signed = "https://dlcc.myminifactory.com" + signature;
 const image = "https://dl4.myminifactory.com/object-images/example.jpg";
-const cookie = "fixture-cookie";
+const cookie = "PHPSESSID=fixture-php; cf_clearance=fixture-cf";
 
 function dispatch(responses, calls) {
     return async (route, options) => {

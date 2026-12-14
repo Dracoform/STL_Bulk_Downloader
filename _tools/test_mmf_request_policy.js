@@ -4,13 +4,13 @@ const { resolveOwnCatalog } = require("../electron/mmf-catalog");
 const {
     CUSTOMER_PROFILE_URL,
     OBJECT_PREVIEWS_URL,
-    requestMmfJson
+    requestMmfJson, scopedCookieHeader
 } = require("../electron/mmf-request-policy");
 
 const sampleHeaders = {
     Accept: "application/json",
     "User-Agent": "Offline fixture",
-    Cookie: "fixture-cookie",
+    Cookie: "PHPSESSID=fixture-php; cf_clearance=fixture-cf",
     Authorization: "Bearer fixture-jwt",
     "X-Publishable-Api-Key": "fixture-key",
     Host: "example.invalid",
@@ -39,7 +39,7 @@ test("routes each credential type only to its designated MMF API", async () => {
     assert.deepEqual(calls[1].options.headers, {
         Accept: "application/json",
         "User-Agent": "Offline fixture",
-        Cookie: "fixture-cookie"
+        Cookie: "PHPSESSID=fixture-php; cf_clearance=fixture-cf"
     });
 });
 
@@ -95,7 +95,7 @@ test("catalog lookup uses the scoped transport for account and preview pages", a
             return { statusCode: 200, json: responses.shift() };
         },
         sleep: async () => {},
-        cookie: "fixture-cookie",
+        cookie: "PHPSESSID=fixture-php; cf_clearance=fixture-cf",
         medusaJwt: "fixture-jwt",
         medusaPublishableKey: "fixture-key",
         rateLimits: { catalogBatchSize: 2 }
@@ -111,7 +111,14 @@ test("catalog lookup uses the scoped transport for account and preview pages", a
     assert.equal(calls[0].options.headers.Authorization, "Bearer fixture-jwt");
     assert.equal(calls[0].options.headers.Cookie, undefined);
     for (const { options } of calls.slice(1)) {
-        assert.equal(options.headers.Cookie, "fixture-cookie");
+        assert.equal(options.headers.Cookie, "PHPSESSID=fixture-php; cf_clearance=fixture-cf");
         assert.equal(options.headers.Authorization, undefined);
     }
+});
+
+test("manual and migrated cookie headers drop unrelated values and ambiguous sessions", () => {
+    assert.equal(scopedCookieHeader("PHPSESSID=fixture-a; ignored=other; cf_clearance=fixture-b"),
+        "PHPSESSID=fixture-a; cf_clearance=fixture-b");
+    assert.equal(scopedCookieHeader("PHPSESSID=fixture-a; PHPSESSID=fixture-b; cf_clearance=fixture-b"), "");
+    assert.equal(scopedCookieHeader("PHPSESSID=fixture-a"), "");
 });

@@ -1,7 +1,7 @@
 const https = require("node:https");
 const fs = require("node:fs");
 const { pipeline } = require("node:stream/promises");
-const { classifyDownload } = require("./mmf-request-policy");
+const { classifyDownload, scopedCookieHeader } = require("./mmf-request-policy");
 const { publicLookup } = require("./mmf-public-network");
 
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
@@ -37,6 +37,7 @@ function policyError(reason, route, hop) {
 }
 
 async function download({ purpose, url, output, accept, cookie }, request = makeRequest) {
+    const accountCookie = scopedCookieHeader(cookie);
     let source = "initial";
     let visitedExternal = false;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -52,7 +53,7 @@ async function download({ purpose, url, output, accept, cookie }, request = make
         visitedExternal ||= !route.cookie;
         let response;
         try {
-            response = await request(route, { accept, cookie: route.cookie ? cookie : undefined });
+            response = await request(route, { accept, cookie: route.cookie ? accountCookie : undefined });
         } catch (error) {
             if (error.code === "MMF_PRIVATE_NETWORK") {
                 throw policyError("non-public-destination", route.label, hop);

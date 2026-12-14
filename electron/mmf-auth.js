@@ -1,4 +1,5 @@
 const { BrowserWindow, session } = require("electron");
+const { scopedCookieHeader, SESSION_COOKIE_NAMES } = require("./mmf-request-policy");
 
 const MMF_PARTITION = "mmf-auth";
 const MMF_ORIGIN = "https://www.myminifactory.com";
@@ -8,7 +9,8 @@ const SHOP_MANAGER_HOST = "api-shop-manager.myminifactory.com";
 const PAGE_LOAD_TIMEOUT_MS = 45000;
 
 let loginWindow = null;
-let capturedPublishableKey = "";
+const allowedAuthContents = new Map();
+const capturedPublishableKeys = new Map();
 
 function getMmfSession() {
     return session.fromPartition(MMF_PARTITION);
@@ -45,6 +47,13 @@ function createMmfWindow(options) {
     window.webContents.on("will-frame-navigate", check);
     window.webContents.on("will-redirect", check);
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    const { webContents } = window;
+    allowedAuthContents.set(webContents.id, webContents);
+    webContents.on("did-start-navigation", () => capturedPublishableKeys.delete(webContents.id));
+    window.once("closed", () => {
+        allowedAuthContents.delete(webContents.id);
+        capturedPublishableKeys.delete(webContents.id);
+    });
     return window;
 }
 
@@ -60,12 +69,13 @@ function ensurePublishableKeyCapture() {
         { urls: [`https://${SHOP_MANAGER_HOST}/*`] },
         (details, callback) => {
             const headers = details.requestHeaders || {};
-            const key = headers["x-publishable-api-key"]
-                || headers["X-Publishable-Api-Key"]
-                || "";
+            const contents = allowedAuthContents.get(details.webContentsId);
+            const key = Object.entries(headers).find(([name]) => name.toLowerCase() === "x-publishable-api-key")?.[1];
 
-            if (key) {
-                capturedPublishableKey = key;
+            if (contents && !contents.isDestroyed() && isMmfPage(contents.getURL())
+                && typeof details.url === "string" && details.url.startsWith(`https://${SHOP_MANAGER_HOST}/`)
+                && typeof key === "string" && key) {
+                capturedPublishableKeys.set(contents.id, key);
             }
 
             callback({ requestHeaders: headers });
@@ -73,49 +83,22 @@ function ensurePublishableKeyCapture() {
     );
 }
 
-function isMmfCookieDomain(domainValue) {
-    const domain = String(domainValue || "").replace(/^\./, "").toLowerCase();
-    return domain === "myminifactory.com" || domain.endsWith(".myminifactory.com");
-}
-
 async function getAllMmfCookies() {
-    const mmfSession = getMmfSession();
-    const allCookies = await mmfSession.cookies.get({});
-
-    return allCookies.filter((entry) => isMmfCookieDomain(entry.domain));
+    // All supported cookie-bearing API and download routes use this exact
+    // first-party origin. Root cookies apply to every supported path.
+    const allCookies = await getMmfSession().cookies.get({ url: MMF_HOME_URL, secure: true });
+    const allowedDomains = new Set(["www.myminifactory.com", ".www.myminifactory.com", ".myminifactory.com"]);
+    return allCookies.filter((entry) => entry?.secure && entry.path === "/"
+        && allowedDomains.has(entry.domain) && SESSION_COOKIE_NAMES.includes(entry.name)
+        && typeof entry.value === "string" && /^[^\s;,\x00-\x1f\x7f]+$/.test(entry.value));
 }
 
 function hasSessionCookies(cookies) {
-    const cookie = buildCookieHeader(cookies);
-    return /(?:^|;\s*)PHPSESSID=/i.test(cookie) && /(?:^|;\s*)cf_clearance=/i.test(cookie);
+    return Boolean(buildCookieHeader(cookies));
 }
 
 function buildCookieHeader(cookies) {
-    const byName = new Map();
-
-    cookies.forEach((entry) => {
-        if (!entry || !entry.name) {
-            return;
-        }
-
-        byName.set(entry.name, entry.value);
-    });
-
-    const priority = ["PHPSESSID", "cf_clearance"];
-    const parts = [];
-
-    priority.forEach((name) => {
-        if (byName.has(name)) {
-            parts.push(`${name}=${byName.get(name)}`);
-            byName.delete(name);
-        }
-    });
-
-    byName.forEach((value, name) => {
-        parts.push(`${name}=${value}`);
-    });
-
-    return parts.join("; ");
+    return scopedCookieHeader(cookies.map(({ name, value }) => `${name}=${value}`).join("; "));
 }
 
 function profileUrlForUsername(username) {
@@ -181,7 +164,8 @@ async function readLocalStorageSnapshot(webContents) {
         const parsed = JSON.parse(raw);
         return {
             medusaJwt: typeof parsed.medusaJwt === "string" ? parsed.medusaJwt.trim() : "",
-            username: typeof parsed.username === "string" ? parsed.username.trim() : ""
+            username: typeof parsed.username === "string" ? parsed.username.trim() : "",
+            publishableKey: capturedPublishableKeys.get(webContents.id) || ""
         };
     } catch (_error) {
         return {
@@ -340,7 +324,7 @@ async function clearMmfBrowserSession() {
 
     await mmfSession.clearStorageData();
     await mmfSession.clearCache();
-    capturedPublishableKey = "";
+    capturedPublishableKeys.clear();
     closeMmfLoginWindow();
 
     return { ok: true };
@@ -386,8 +370,7 @@ async function captureMmfSession() {
             ok: false,
             openedLoginWindow: true,
             message: `Session incomplete. Missing: ${missing.join(", ")}. Finish login in the MMF window, then capture again.`,
-            cookieNames,
-            partialCookie: cookie
+            cookieNames
         };
     }
 
@@ -398,9 +381,9 @@ async function captureMmfSession() {
         cookie,
         medusaJwt: storage.medusaJwt,
         medusaUsername: storage.username,
-        medusaPublishableKey: capturedPublishableKey,
+        medusaPublishableKey: storage.publishableKey || "",
         hasMedusaJwt: Boolean(storage.medusaJwt),
-        hasPublishableKey: Boolean(capturedPublishableKey),
+        hasPublishableKey: Boolean(storage.publishableKey),
         cookieNames,
         capturedAt: new Date().toISOString()
     };

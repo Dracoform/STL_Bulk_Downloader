@@ -15,6 +15,22 @@ const requestPolicies = new Map([
     }]
 ]);
 
+const SESSION_COOKIE_NAMES = ["PHPSESSID", "cf_clearance"];
+
+function scopedCookieHeader(header) {
+    const byName = new Map(SESSION_COOKIE_NAMES.map((name) => [name, new Set()]));
+    for (const field of typeof header === "string" ? header.split(";") : []) {
+        const match = /^\s*(PHPSESSID|cf_clearance)=([^\s;,\x00-\x1f\x7f]+)\s*$/.exec(field);
+        if (match) {
+            byName.get(match[1]).add(match[2]);
+        }
+    }
+    if ([...byName.values()].some((values) => values.size !== 1)) {
+        return "";
+    }
+    return SESSION_COOKIE_NAMES.map((name) => `${name}=${[...byName.get(name)][0]}`).join("; ");
+}
+
 function destinationBlocked() {
     const error = new Error("MMF request rejected by destination policy.");
     error.code = "MMF_DESTINATION_BLOCKED";
@@ -40,8 +56,19 @@ async function requestMmfJson(requestJson, purpose, rawUrl, options = {}) {
         throw destinationBlocked();
     }
 
-    const headers = Object.fromEntries(Object.entries(options.headers || {})
-        .filter(([name]) => policy.headers.has(name.toLowerCase())));
+    const headers = {};
+    for (const [name, value] of Object.entries(options.headers || {})) {
+        if (policy.headers.has(name.toLowerCase())) {
+            if (name.toLowerCase() === "cookie") {
+                const cookie = scopedCookieHeader(value);
+                if (cookie) {
+                    headers.Cookie = cookie;
+                }
+            } else {
+                headers[name] = value;
+            }
+        }
+    }
 
     // The JSON transport returns redirect responses to its caller without following them.
     return requestJson(url.href, {
@@ -88,4 +115,4 @@ function classifyDownload(purpose, rawUrl) {
     throw destinationBlocked();
 }
 
-module.exports = { CUSTOMER_PROFILE_URL, OBJECT_PREVIEWS_URL, requestMmfJson, classifyDownload };
+module.exports = { CUSTOMER_PROFILE_URL, OBJECT_PREVIEWS_URL, requestMmfJson, classifyDownload, scopedCookieHeader, SESSION_COOKIE_NAMES };

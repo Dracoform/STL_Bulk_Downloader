@@ -9,12 +9,16 @@ function loadAuth({ capture, onLoad, cookies } = {}) {
     const windows = [];
     const partitions = [];
     const browserSession = {
-        webRequest: { onBeforeSendHeaders() {} },
+        webRequest: { onBeforeSendHeaders(_filter, handler) { browserSession.observe = handler; } },
         cookies: {
-            get: async () => cookies ?? [
+            get: async (filter) => {
+                assert.equal(filter.url, "https://www.myminifactory.com/");
+                assert.equal(filter.secure, true);
+                return cookies ?? [
                 { name: "PHPSESSID", value: "fixture-php", domain: "www.myminifactory.com", path: "/", secure: true },
                 { name: "cf_clearance", value: "fixture-cf", domain: "www.myminifactory.com", path: "/", secure: true }
-            ]
+                ];
+            }
         },
         setPermissionCheckHandler(handler) { this.check = handler; },
         setPermissionRequestHandler(handler) { this.request = handler; }
@@ -24,6 +28,7 @@ function loadAuth({ capture, onLoad, cookies } = {}) {
             super();
             this.options = options;
             this.webContents = Object.assign(new EventEmitter(), {
+                id: windows.length + 1,
                 getURL: () => this.url,
                 isDestroyed: () => Boolean(this.closed),
                 isLoading: () => false,
@@ -95,4 +100,42 @@ test("capture skips a foreign final origin and discards results if navigation ch
         return JSON.stringify({ medusaJwt: "transient-fixture" });
     } });
     assert.equal((await changed.auth.captureMmfSession()).medusaJwt, "");
+});
+
+test("capture includes only unambiguous root cookies for the first-party HTTPS origin", async () => {
+    const cookie = (name, value, options = {}) => ({
+        name, value, domain: "www.myminifactory.com", path: "/", secure: true, ...options
+    });
+    const good = [
+        cookie("PHPSESSID", "fixture-php"),
+        cookie("cf_clearance", "fixture-cf", { domain: ".myminifactory.com" }),
+        cookie("PHPSESSID", "wrong-path", { path: "/download" }),
+        cookie("PHPSESSID", "wrong-host", { domain: "api-shop-manager.myminifactory.com" }),
+        cookie("PHPSESSID", "not-secure", { secure: false }),
+        cookie("tracking", "tracking-fixture")
+    ];
+    const { auth } = loadAuth({ cookies: good });
+    assert.equal((await auth.captureMmfSession()).cookie, "PHPSESSID=fixture-php; cf_clearance=fixture-cf");
+    const ambiguous = loadAuth({ cookies: [...good, cookie("PHPSESSID", "second-fixture")] });
+    const result = await ambiguous.auth.captureMmfSession();
+    assert.equal(result.ok, false);
+    assert.equal(result.cookie, undefined);
+    assert.equal(result.partialCookie, undefined);
+});
+
+test("publishable key capture is bound to the active auth window and reset after navigation", async () => {
+    const { auth, windows, browserSession } = loadAuth();
+    await auth.openMmfLoginWindow("", { forceLogin: true });
+    const window = windows[0];
+    const request = (webContentsId, key) => browserSession.observe({
+        url: "https://api-shop-manager.myminifactory.com/store/customers/me",
+        webContentsId,
+        requestHeaders: { "X-Publishable-Api-Key": key }
+    }, () => {});
+    request(window.webContents.id + 100, "foreign-fixture");
+    assert.equal((await auth.captureMmfSession()).medusaPublishableKey, "");
+    request(window.webContents.id, "active-fixture");
+    assert.equal((await auth.captureMmfSession()).medusaPublishableKey, "active-fixture");
+    window.webContents.emit("did-start-navigation");
+    assert.equal((await auth.captureMmfSession()).medusaPublishableKey, "");
 });
