@@ -14,6 +14,40 @@ function getMmfSession() {
     return session.fromPartition(MMF_PARTITION);
 }
 
+function isMmfPage(url) {
+    try {
+        const parsed = new URL(url);
+        return parsed.origin === MMF_ORIGIN && !parsed.username && !parsed.password;
+    } catch (_error) {
+        return false;
+    }
+}
+
+function createMmfWindow(options) {
+    const mmfSession = getMmfSession();
+    mmfSession.setPermissionCheckHandler(() => false);
+    mmfSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
+    const window = new BrowserWindow({
+        ...options,
+        webPreferences: {
+            partition: MMF_PARTITION,
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true
+        }
+    });
+    const check = (event, legacyUrl) => {
+        if (!isMmfPage(event.url ?? legacyUrl)) {
+            event.preventDefault();
+        }
+    };
+    window.webContents.on("will-navigate", check);
+    window.webContents.on("will-frame-navigate", check);
+    window.webContents.on("will-redirect", check);
+    window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    return window;
+}
+
 function ensurePublishableKeyCapture() {
     const mmfSession = getMmfSession();
 
@@ -101,8 +135,16 @@ async function readLocalStorageSnapshot(webContents) {
         };
     }
 
+    const initialUrl = webContents.getURL();
+    if (!isMmfPage(initialUrl)) {
+        return { medusaJwt: "", username: "" };
+    }
+
     try {
-        const raw = await webContents.executeJavaScript(`(() => {
+        const raw = await webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: `(() => {
+            if (location.origin !== ${JSON.stringify(MMF_ORIGIN)}) {
+                return "{}";
+            }
             const read = (key) => {
                 try {
                     return localStorage.getItem(key) || "";
@@ -131,8 +173,11 @@ async function readLocalStorageSnapshot(webContents) {
                 medusaJwt: read("medusa_auth_token"),
                 username
             });
-        })()`, true);
+        })()` }]);
 
+        if (webContents.isDestroyed() || webContents.getURL() !== initialUrl) {
+            return { medusaJwt: "", username: "" };
+        }
         const parsed = JSON.parse(raw);
         return {
             medusaJwt: typeof parsed.medusaJwt === "string" ? parsed.medusaJwt.trim() : "",
@@ -183,27 +228,18 @@ function waitForPageLoad(webContents, timeoutMs = PAGE_LOAD_TIMEOUT_MS) {
 
 async function readLocalStorageWithFallback() {
     if (loginWindow && !loginWindow.isDestroyed()) {
-        const currentUrl = loginWindow.webContents.getURL();
-        if (currentUrl.includes("myminifactory.com")) {
-            await waitForPageLoad(loginWindow.webContents);
-            return readLocalStorageSnapshot(loginWindow.webContents);
-        }
+        const { webContents } = loginWindow;
+        const { timedOut } = await waitForPageLoad(webContents);
+        return timedOut ? { medusaJwt: "", username: "" } : readLocalStorageSnapshot(webContents);
     }
 
-    const tempWindow = new BrowserWindow({
-        show: false,
-        webPreferences: {
-            partition: MMF_PARTITION,
-            contextIsolation: true,
-            nodeIntegration: false,
-            sandbox: false
-        }
-    });
-
+    const tempWindow = createMmfWindow({ show: false });
     try {
         await tempWindow.loadURL(MMF_HOME_URL);
-        await waitForPageLoad(tempWindow.webContents);
-        return await readLocalStorageSnapshot(tempWindow.webContents);
+        const { timedOut } = await waitForPageLoad(tempWindow.webContents);
+        return timedOut ? { medusaJwt: "", username: "" } : await readLocalStorageSnapshot(tempWindow.webContents);
+    } catch (_error) {
+        return { medusaJwt: "", username: "" };
     } finally {
         if (!tempWindow.isDestroyed()) {
             tempWindow.close();
@@ -251,7 +287,7 @@ async function openMmfLoginWindow(preferredUsername = "", options = {}) {
     if (loginWindow && !loginWindow.isDestroyed()) {
         loginWindow.focus();
         if (loginWindow.webContents.getURL() !== target.url) {
-            loginWindow.loadURL(target.url);
+            await loginWindow.loadURL(target.url);
         }
 
         return {
@@ -261,20 +297,14 @@ async function openMmfLoginWindow(preferredUsername = "", options = {}) {
         };
     }
 
-    loginWindow = new BrowserWindow({
+    loginWindow = createMmfWindow({
         width: 1080,
         height: 820,
         minWidth: 900,
         minHeight: 640,
         title: target.mode === "login" ? "Sign in to MyMiniFactory" : "MyMiniFactory",
         autoHideMenuBar: true,
-        show: false,
-        webPreferences: {
-            partition: MMF_PARTITION,
-            contextIsolation: true,
-            nodeIntegration: false,
-            sandbox: false
-        }
+        show: false
     });
 
     loginWindow.once("ready-to-show", () => {
@@ -288,7 +318,7 @@ async function openMmfLoginWindow(preferredUsername = "", options = {}) {
         loginWindow = null;
     });
 
-    loginWindow.loadURL(target.url);
+    await loginWindow.loadURL(target.url);
 
     return {
         ok: true,
