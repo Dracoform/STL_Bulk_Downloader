@@ -23,6 +23,7 @@ const elements = {
     batchStatus: document.getElementById("batchStatus"),
     openMmfLoginBtn: document.getElementById("openMmfLoginBtn"),
     captureMmfSessionBtn: document.getElementById("captureMmfSessionBtn"),
+    authDiagnostics: document.getElementById("authDiagnostics"),
     checkSessionBtn: document.getElementById("checkSessionBtn"),
     sessionStatus: document.getElementById("sessionStatus"),
     creatorFilterGroup: document.getElementById("creatorFilterGroup"),
@@ -2628,6 +2629,36 @@ async function openMmfLoginFromUi() {
     }
 }
 
+function formatAuthDiagnostics(session) {
+    const diagnostics = session?.diagnostics || {};
+    const parts = [];
+    parts.push(`stage: ${session?.ok ? "capture" : (session?.failedStage || "unknown")}`);
+    if (Array.isArray(diagnostics.cookieNames) && diagnostics.cookieNames.length > 0) {
+        parts.push(`cookies: ${diagnostics.cookiesPresent ? "yes" : "ambiguous"} (${diagnostics.cookieNames.join(", ")})`);
+    } else {
+        parts.push("cookies: no");
+    }
+    parts.push(`JWT: ${diagnostics.jwtPresent ? "captured" : "not captured"}`);
+    parts.push(`publishable key: ${diagnostics.publishableKeyPresent ? "captured" : "not captured"}`);
+    parts.push(`page loaded: ${diagnostics.pageInitialized ? "yes" : "no"}`);
+    return parts.join(" · ");
+}
+
+function showAuthDiagnostics(session) {
+    if (!elements.authDiagnostics) {
+        return;
+    }
+
+    if (!session || (!session.failedStage && !session.diagnostics)) {
+        elements.authDiagnostics.hidden = true;
+        elements.authDiagnostics.textContent = "";
+        return;
+    }
+
+    elements.authDiagnostics.hidden = false;
+    elements.authDiagnostics.textContent = `Authentication diagnostics — ${formatAuthDiagnostics(session)}`;
+}
+
 async function captureMmfSessionFromUi() {
     if (!mmfDesktopApi || !mmfDesktopApi.captureMmfSession) {
         setStatus("Session capture is available only in desktop mode.", "warn");
@@ -2644,6 +2675,7 @@ async function captureMmfSessionFromUi() {
 
     try {
         const session = await mmfDesktopApi.captureMmfSession();
+        showAuthDiagnostics(session);
         if (!session || !session.ok) {
             const cookieHint = Array.isArray(session?.cookieNames) && session.cookieNames.length > 0
                 ? ` Cookies seen: ${session.cookieNames.join(", ")}.`

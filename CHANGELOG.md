@@ -1,9 +1,12 @@
 # Changelog
 
-## [2.1.0-alpha.7] — 2026-12-14
+## [2.1.0-alpha.8] — 2026-12-14
 
 > **Prerelease.** Windows development build for manual testing; live
-> authentication and download flows have not yet been re-verified.
+> authentication and download flows have not yet been re-verified. The
+> post-load JWT hydration race identified in alpha.7 is a hypothesis pending
+> live confirmation; captures now fail honestly with diagnostics instead of
+> reporting empty credentials as success.
 
 A security and architecture release: the desktop app's session, credential and
 filesystem handling was reworked behind explicit boundaries, the Electron
