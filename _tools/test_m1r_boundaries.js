@@ -68,6 +68,8 @@ test("production metadata writes a stable file route and removes known credentia
     const payload = {
         id: 42, name: "fixture-php", Authorization: "opaque-example",
         description: `asset ${signed}`,
+        encoded: encodeURIComponent(signed),
+        embedded: `https://www.myminifactory.com/download/42?downloadfile=${encodeURIComponent(signed)}`,
         files: { items: [{ filename: "mesh + 1.stl", download_url: signed }] }
     };
     const result = await download({

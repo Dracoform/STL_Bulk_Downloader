@@ -2460,8 +2460,11 @@ handleDesktopIpc("desktop:open-mmf-login", async () => {
             saved.cookie || saved.medusaJwt || saved.medusaPublishableKey
         );
 
+        const revision = sessionRevision;
         return await openMmfLoginWindow({ id: saved.mmfAccountId, username: saved.mmfUsername }, {
-            forceLogin: !hasSavedSession
+            forceLogin: !hasSavedSession || Boolean(sessionBlockedReason()),
+            expectedCookie: scopedCookieHeader(saved.cookie),
+            isCurrent: () => !staleSession(revision)
         });
     } catch (error) {
         return {

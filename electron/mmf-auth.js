@@ -232,7 +232,8 @@ async function resolveMmfBrowseUrl(account = null, options = {}) {
     }
 
     const profileUrl = profileUrlForUsername(account);
-    if (profileUrl) {
+    const matchesActiveCookie = options.expectedCookie === undefined || buildCookieHeader(mmfCookies) === options.expectedCookie;
+    if (profileUrl && matchesActiveCookie) {
         return {
             url: profileUrl,
             mode: "profile"
@@ -249,7 +250,7 @@ async function openMmfLoginWindow(account = null, options = {}) {
     ensurePublishableKeyCapture();
     const generation = authGeneration;
     const target = await resolveMmfBrowseUrl(account, options);
-    if (generation !== authGeneration) {
+    if (generation !== authGeneration || options.isCurrent?.() === false) {
         return { ok: false, message: "The browser session changed. Try signing in again." };
     }
 

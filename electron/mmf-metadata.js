@@ -2,6 +2,8 @@ const { classifyDownload } = require("./mmf-request-policy");
 
 const SENSITIVE_KEY = /^(?:cookie|set[-_]?cookie|phpsessid|cf_clearance|authorization|proxy[-_]?authorization|x[-_]?publishable[-_]?api[-_]?key|medusa[-_]?(?:jwt|auth[-_]?token|publishable[-_]?key)|(?:access|refresh)[-_]?token|sig(?:nature)?)$/i;
 const URL_TEXT = /https?:\/\/[^\s"<>]+/gi;
+const ENCODED_URL = /https?%3a%2f%2f[^\s"<>]*/gi;
+const EMBEDDED_CREDENTIAL = /https?:\/\/|https?%3a%2f%2f|(?:^|[?&])(?:sig(?:nature)?|x-amz-signature|access_token)=|[\x00-\x1f\x7f]/i;
 
 function credentialValues(credentials) {
     return [
@@ -20,12 +22,13 @@ function scrubText(text, secrets) {
         if (/^https:\/\/dlcc\.myminifactory\.com(?:\/|$)/i.test(url)) return "[URL redacted]";
         if (!url.includes("?")) return url;
         try {
-            if (classifyDownload("file", url).cookie) return url;
+            const route = classifyDownload("file", url);
+            if (route.cookie && !EMBEDDED_CREDENTIAL.test(route.url.searchParams.get("downloadfile"))) return url;
         } catch (_error) {
             // Queried URLs outside the stable account route are omitted.
         }
         return "[URL redacted]";
-    }).replace(/\b(?:PHPSESSID|cf_clearance|authorization|x-publishable-api-key)\s*[:=][^\r\n]*/gi, "[redacted]");
+    }).replace(ENCODED_URL, "[URL redacted]").replace(/\b(?:PHPSESSID|cf_clearance|authorization|x-publishable-api-key)\s*[:=][^\r\n]*/gi, "[redacted]");
 }
 
 function scrubMetadata(value, credentials, { downloadRoutes = false } = {}) {
@@ -42,7 +45,7 @@ function scrubMetadata(value, credentials, { downloadRoutes = false } = {}) {
     const result = clean(value);
     if (downloadRoutes && /^\d+$/.test(modelId) && Array.isArray(value.files?.items)) {
         value.files.items.forEach((item, index) => {
-            if (typeof item?.filename !== "string" || !item.filename
+            if (typeof item?.filename !== "string" || !item.filename || EMBEDDED_CREDENTIAL.test(item.filename)
                 || scrubText(item.filename, secrets) !== item.filename) return;
             try {
                 const route = classifyDownload("file", item.download_url);
