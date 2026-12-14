@@ -191,7 +191,7 @@ async function existingReceipt(receiptPath, objects, plan, identity) {
             (item.expectedBytes !== null && current.bytes !== item.expectedBytes) ||
             (item.archive && recorded.zipVerified !== true)) throw failure("workspace-conflict");
     }
-    return true;
+    return receipt;
 }
 
 async function verifyZipIfApplicable(file, declaredArchive) {
@@ -289,10 +289,10 @@ async function backupModel({ modelId, scope, store, objects, anchors, transfer }
         // atomic and fails if another writer already published this revision.
         await fs.link(pending, receiptPath);
     } catch (error) {
-        if (error.code === "EEXIST" && await existingReceipt(receiptPath, objects, plan, { modelId, declaration })) {
-            return "reused";
-        }
-        throw error;
+        if (error.code !== "EEXIST") throw error;
+        const winner = await existingReceipt(receiptPath, objects, plan, { modelId, declaration });
+        if (winner && files.every((file, index) => winner.files[index].sha256 === file.sha256)) return "reused";
+        throw failure("workspace-conflict");
     }
     await syncDirectory(store);
     return "published";

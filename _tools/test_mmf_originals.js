@@ -225,6 +225,35 @@ test("identical declarations in different credential scopes get independent rece
     assert.notEqual(receipts()[0].directory, receipts()[1].directory);
 });
 
+test("concurrent publication never replaces a receipt or credits different bytes as reuse", posixOnly, async (t) => {
+    const { dir, store, receipts } = fixture(t);
+    const input = { root: dir, cookie, scope, models: ["71"] };
+    // Initialize the store without publishing any model.
+    await runOriginals(input, workload([reply("", 404)], [], []));
+    let arrived = 0;
+    let proceed;
+    const barrier = new Promise((resolve) => { proceed = resolve; });
+    const outcomes = [];
+    const publish = (content) => runOriginals(input, {
+        onOutcome: (outcome) => outcomes.push(outcome),
+        transfer: (options) => download(options, async () => {
+            if (options.purpose === "metadata") return metadata(71, [["mesh.stl", 4]]);
+            arrived++;
+            if (arrived === 2) proceed();
+            await barrier;
+            return reply(content);
+        })
+    });
+    const results = await Promise.all([publish("AAAA"), publish("BBBB")]);
+    assert.deepEqual(results.sort(), [false, true]);
+    assert.deepEqual(outcomes.map(({ status }) => status).sort(), ["incomplete", "published"]);
+    assert.equal(outcomes.find(({ status }) => status === "incomplete").reason, "workspace-conflict");
+    const result = receipts();
+    assert.equal(result.length, 1);
+    const [receipt] = result;
+    assert.ok(["AAAA", "BBBB"].includes(fs.readFileSync(path.join(store, receipt.directory, receipt.files[0].file), "utf8")));
+});
+
 test("terminal outcome handling requires valid per-model results instead of relying on exit zero", () => {
     const expected = createOriginalsOutcomes(["42", "43"]);
     expected.receive('MMF_RESULT {"modelId":"42","status":"published"}');
