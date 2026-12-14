@@ -12,7 +12,7 @@ Download Here -> https://github.com/Zerohaus/STL_Bulk_Downloader/releases
 # WINDOWS
 Steps:
 1. Install the Bulk Downloader
-2. You may get a Windows Defender warning, ignore this. (we didn't purchase a Microsoft license)
+2. If Windows flags an installer, stop and verify its publisher and source before running it.
 3. Open the application
 
 ### Step 1 - Connect your account
@@ -48,7 +48,7 @@ MMF Downloader
 
 ## Developer docs
 
-Standalone workflow scripts require Node.js 18 or later for HTTPS requests. The packaged desktop uses its bundled runtime. For standalone metadata and download commands, redirect standard input from a private file containing one cookie header value. Keep that file outside the repository and library and protect it with owner-only permissions (or the equivalent Windows ACL). Downloads use direct HTTPS and only follow supported MyMiniFactory routes. An unsupported destination stops the workflow with an incomplete result.
+Standalone workflow scripts require Node.js 18 or later for HTTPS requests and jq for metadata validation. The packaged desktop uses its bundled runtime. For standalone metadata and download commands, redirect standard input from a private file containing one cookie header value. Keep that file outside the repository and library and protect it with owner-only permissions (or the equivalent Windows ACL). Downloads use direct HTTPS and only follow supported MyMiniFactory routes. An unsupported destination stops the workflow with an incomplete result.
 
 - [README-DESKTOP.md](README-DESKTOP.md) — output layout, pacing, environment variables
 - [CHANGELOG.md](CHANGELOG.md) — release notes
