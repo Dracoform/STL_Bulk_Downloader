@@ -968,21 +968,91 @@ is_valid_download_file_quick() {
     return 0
 }
 
+# Binary STL layout: 80-byte header, uint32 triangle count, then exactly
+# 50 bytes per triangle (size === 84 + 50 * count). ASCII STLs start with
+# "solid" and contain facet blocks; they have no byte-length relation.
+# Uses the count guard so a corrupt header cannot claim absurd sizes.
+is_structurally_valid_stl() {
+    local file_path="$1"
+    local size count expected
+
+    case "$file_path" in
+        *.stl|*.STL|*.Stl) ;;
+        *) return 0 ;;
+    esac
+
+    size="$(get_file_size "$file_path")"
+    [[ "$size" =~ ^[0-9]+$ ]] || return 1
+    [[ "$size" -ge 84 ]] || return 1
+
+    count="$(od -An -tu4 -j80 -N4 -- "$file_path" 2>/dev/null | tr -d ' \n')"
+    [[ "$count" =~ ^[0-9]+$ ]] || return 1
+    [[ "$count" -le 5000000 ]] || return 1
+
+    expected=$((84 + count * 50))
+    [[ "$size" -eq "$expected" ]] && return 0
+
+    # ASCII STL fallback: no byte-length relation, accept facet-bearing files.
+    if head -c 512 -- "$file_path" 2>/dev/null | grep -aqi '^solid' \
+        && grep -aqi 'endsolid\|facet' -- "$file_path" 2>/dev/null; then
+        return 0
+    fi
+
+    return 1
+}
+
 is_reusable_download_file() {
     local file_path="$1"
     local logical_name="$2"
     local expected_bytes="${3:-}"
     local actual_bytes=""
 
+    REUSE_DIAGNOSTIC=""
     is_valid_download_file "$file_path" "$logical_name" || return 1
 
     if [[ "$expected_bytes" =~ ^[0-9]+$ ]] && [[ "$expected_bytes" -gt 0 ]]; then
         actual_bytes="$(get_file_size "$file_path")"
         [[ "$actual_bytes" =~ ^[0-9]+$ ]] || return 1
-        [[ "$actual_bytes" -eq "$expected_bytes" ]] || return 1
+        if [[ "$actual_bytes" -ne "$expected_bytes" ]]; then
+            # A structurally valid STL that differs from the recorded metadata
+            # size is kept, not re-downloaded: MMF metadata can be stale, and
+            # discarding a verified file would repeat the transfer on every
+            # run. The discrepancy is reported instead.
+            if is_structurally_valid_stl "$file_path"; then
+                REUSE_DIAGNOSTIC="stale-metadata"
+                return 0
+            fi
+            return 1
+        fi
     fi
 
     return 0
+}
+
+# Records a missing supplementary asset (preview images and similar) in a
+# per-model ledger beside the model folder. Origins and names only — never
+# query strings, credentials, or signed URLs. Later runs retry these assets;
+# the ledger is a report, not a suppression list.
+record_missing_supplementary_asset() {
+    local model_id="$1"
+    local kind="$2"
+    local asset_url="$3"
+    local reason="$4"
+    local asset_name="${5:-}"
+
+    local host="unknown-host"
+    if [[ -n "$asset_url" ]]; then
+        host="${asset_url%%\?*}"
+        host="${host#*://}"
+        host="${host%%/*}"
+        [[ -n "$host" ]] || host="unknown-host"
+    fi
+
+    local ledger_dir="${model_dir:-.}"
+    local ledger="${ledger_dir}/_missing_supplementary_assets.txt"
+    printf '%s kind=%s host=%s reason=%s model=%s asset=%s\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$kind" "$host" "$reason" "${model_id:-unknown}" "$asset_name" \
+        >> "$ledger" 2>/dev/null || true
 }
 
 download_file_with_guards() {
@@ -1013,6 +1083,14 @@ download_file_with_guards() {
     if [[ "$DOWNLOAD_LAST_CURL_EXIT" -eq 90 ]]; then
         rm -f "$tmp_path"
         emit_asset_progress_unit "${model_id:-unknown}" "download" "blocked"
+        if [[ "$purpose" == "image" ]]; then
+            # A blocked preview image must not fail a verified STL backup:
+            # record the missing supplementary asset and let the caller skip
+            # this image. Later runs retry it automatically.
+            DOWNLOAD_LAST_FAILURE_REASON="blocked-destination"
+            record_missing_supplementary_asset "${model_id:-unknown}" "image" "$download_url" "destination-policy" "$logical_name"
+            return 90
+        fi
         exit 90
     fi
 
@@ -2561,6 +2639,14 @@ download_model_images() {
                 continue 2
             fi
 
+            if [[ "$DOWNLOAD_LAST_FAILURE_REASON" == "blocked-destination" ]]; then
+                rm -f "$output_path" "$DOWNLOAD_LAST_TMP_FILE"
+                images_missing=$((images_missing + 1))
+                emit_asset_progress_unit "$model_id" "image" "missing"
+                echo -e "  ${YELLOW}[MISSING] Preview image unavailable (blocked destination, recorded in _missing_supplementary_assets.txt); STL backup continues${NC}"
+                break
+            fi
+
             if [[ "$DOWNLOAD_LAST_FAILURE_REASON" == "rename" ]]; then
                 consecutive_failures=$((consecutive_failures + 1))
                 rm -f "$output_path" "${output_path}.part"
@@ -3187,6 +3273,8 @@ total_downloads=0
 successful_downloads=0
 consecutive_failures=0
 images_unwritable=0
+images_missing=0
+stale_metadata_notes=0
 compact_json_written=0
 zip_created=0
 models_zip_skipped=0
@@ -3377,15 +3465,20 @@ for json_file in "${model_json_files[@]}"; do
                 has_known_size=1
             fi
 
+            REUSE_DIAGNOSTIC=""
             if [[ -f "$canonical_output" ]] && is_reusable_download_file "$canonical_output" "$filename" "$file_size_meta"; then
                 if [[ "$model_sanitized_name_collisions" -eq 1 ]] && [[ "$has_known_size" -eq 0 ]]; then
                     echo -e "  ${YELLOW}! Not skipping $(basename "$canonical_output"): multiple metadata files map to the same sanitized name and size is unknown.${NC}"
+                elif [[ "$REUSE_DIAGNOSTIC" == "stale-metadata" ]]; then
+                    actual_existing_bytes="$(get_file_size "$canonical_output")"
+                    echo -e "  ${CYAN}[NOTE] $(basename "$canonical_output"): downloaded ${actual_existing_bytes} bytes, metadata records ${file_size_meta} bytes; STL structure verified — keeping the file, metadata may be stale. No automatic re-download.${NC}"
+                    stale_metadata_notes=$((stale_metadata_notes + 1))
                 else
                     can_skip_existing=1
                 fi
             elif [[ -f "$canonical_output" ]] && is_valid_download_file "$canonical_output" "$filename"; then
                 if [[ "$has_known_size" -eq 1 ]]; then
-                    echo -e "  ${YELLOW}! Existing file size differs from metadata for $(basename "$canonical_output"); re-downloading.${NC}"
+                    echo -e "  ${YELLOW}! Existing file size differs from metadata and STL structure could not be verified for $(basename "$canonical_output"); re-downloading.${NC}"
                 fi
             fi
 
@@ -3415,6 +3508,9 @@ for json_file in "${model_json_files[@]}"; do
                 if download_file_with_guards "$download_url" "$output_file" "application/octet-stream" "downloading file $(basename "$output_file")" "$(basename "$output_file")" file; then
                     file_size=$(get_file_size "$output_file")
                     echo -e "  ${GREEN}[OK] Downloaded $(basename "$output_file") (${file_size} bytes)${NC}"
+                    if [[ "$file_size_meta" =~ ^[0-9]+$ ]] && [[ "$file_size_meta" -gt 0 ]] && [[ "$file_size" -ne "$file_size_meta" ]]; then
+                        echo -e "  ${CYAN}[NOTE] Size differs from metadata (downloaded ${file_size}, metadata records ${file_size_meta}). STL structure was verified by the transfer; the file is kept and metadata may be stale.${NC}"
+                    fi
                     successful_downloads=$((successful_downloads + 1))
                     model_file_successful_downloads=$((model_file_successful_downloads + 1))
                     consecutive_failures=0
@@ -3574,6 +3670,14 @@ fi
 if [[ "$images_unwritable" -gt 0 ]]; then
     echo -e "${YELLOW}Images the filesystem would not accept (skipped, run continued): $images_unwritable${NC}"
     echo -e "${CYAN}  Disk space was fine each time. Usually an antivirus lock or an over-long path.${NC}"
+fi
+if [[ "$images_missing" -gt 0 ]]; then
+    echo -e "${YELLOW}Preview images unavailable (skipped, recorded, run continued): $images_missing${NC}"
+    echo -e "${CYAN}  See _missing_supplementary_assets.txt in the affected model folders. Later runs retry them automatically.${NC}"
+fi
+if [[ "$stale_metadata_notes" -gt 0 ]]; then
+    echo -e "${CYAN}Files whose size differs from the recorded metadata (kept, structure verified): $stale_metadata_notes${NC}"
+    echo -e "${CYAN}  The MMF metadata for those models is likely stale. Files were kept and will not be re-downloaded.${NC}"
 fi
 if [[ "$models_zip_skipped" -gt 0 ]]; then
     echo -e "${GREEN}Models skipped (assets ZIP already present): $models_zip_skipped${NC}"

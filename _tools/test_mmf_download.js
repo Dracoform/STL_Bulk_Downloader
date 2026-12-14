@@ -2,11 +2,12 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
 const { checkBash } = require("../electron/bash-resolver");
+const fs = require("node:fs");
 const { mkdtemp, readFile, rm, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
 const { Readable } = require("node:stream");
-const { download } = require("../electron/mmf-download");
+const { download, validateStlStructure } = require("../electron/mmf-download");
 const { publicLookup } = require("../electron/mmf-public-network");
 
 // Resolve Bash the way the application does (Git Bash on Windows, native Bash
@@ -115,6 +116,73 @@ test("blocked transfers report the destination scheme, host and port only", asyn
         assert.match(error.message, /port:8443/);
         return true;
     });
+});
+
+test("preview-image redirects to the MMF asset-CDN family are allowed without cookies", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "mmf-fixture-"));
+    const output = path.join(dir, "thumb.jpg");
+    const calls = [];
+    const result = await download({ purpose: "image", url: "https://assets.myminifactory.com/previews/123/main.png", cookie, output },
+        dispatch([{ status: 200 }], calls));
+    assert.equal(result.status, 200);
+    assert.deepEqual(calls.map((call) => [call.host, call.cookie]), [
+        ["assets.myminifactory.com", undefined]
+    ]);
+});
+
+test("image destinations outside the MMF asset family remain blocked with sanitized diagnostics", async () => {
+    const calls = [];
+    await assert.rejects(download({ purpose: "image", url: "https://assets.myminifactory.com/previews/123/main.png", cookie },
+        dispatch([{ status: 302, location: "https://cdn.external.invalid/img.png?token=SECRET" }], calls)),
+    (error) => {
+        assert.equal(error.code, "MMF_DESTINATION_BLOCKED");
+        assert.match(error.message, /destination=scheme:https host:cdn\.external\.invalid port:443/);
+        assert.doesNotMatch(error.message, /token=|SECRET/);
+        return true;
+    });
+    assert.equal(calls.length, 1);
+});
+
+test("binary STL structure: valid binary, ASCII and truncated transfers are told apart", async (t) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "mmf-fixture-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const write = (name, buffer) => {
+        const file = path.join(dir, name);
+        fs.writeFileSync(file, buffer);
+        return file;
+    };
+
+    // Valid binary STL: 84 + 50 * 2 bytes with triangle count 2.
+    const binary = Buffer.alloc(184);
+    binary.writeUInt32LE(2, 80);
+    assert.deepEqual({ ...validateStlStructure(write("valid.stl", binary)) },
+        { valid: true, reason: "binary", triangleCount: 2, size: 184 });
+
+    // Truncated binary STL (one triangle missing): invalid with the expected size.
+    const truncated = binary.subarray(0, 134);
+    const truncatedResult = validateStlStructure(write("truncated.stl", truncated));
+    assert.equal(truncatedResult.valid, false);
+    assert.equal(truncatedResult.reason, "size-mismatch");
+    assert.equal(truncatedResult.expected, 184);
+    assert.equal(truncatedResult.size, 134);
+
+    // ASCII STL: no byte-length relation, accepted via facet content.
+    const ascii = Buffer.from("solid fixture\nfacet normal 0 0 1\nendsolid fixture\n");
+    const asciiResult = validateStlStructure(write("ascii.stl", ascii));
+    assert.equal(asciiResult.valid, true);
+    assert.equal(asciiResult.reason, "ascii");
+
+    // A binary STL whose header claims an implausible count is invalid.
+    const absurd = Buffer.alloc(84 + 50);
+    absurd.writeUInt32LE(60000000, 80);
+    const absurdResult = validateStlStructure(write("absurd.stl", absurd));
+    assert.equal(absurdResult.valid, false);
+    assert.equal(absurdResult.reason, "implausible-triangle-count");
+
+    // Non-STL outputs (e.g. .zip archives, image files) are not structure-checked.
+    const zip = write("archive.zip", Buffer.from("PK\x03\x04"));
+    assert.equal(validateStlStructure(zip).reason, "not-stl");
+    assert.equal(validateStlStructure(write("thumb.jpg", Buffer.from("fake"))).reason, "not-stl");
 });
 
 test("unapproved and malformed redirects never reach the next request or leak the target", async () => {

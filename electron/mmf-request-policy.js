@@ -149,6 +149,9 @@ function classifyDownload(purpose, rawUrl) {
     if (purpose === "image" && url.origin === IMAGE_ORIGIN && url.pathname.startsWith("/object-images/")) {
         return { ...result, label: "public-image" };
     }
+    if (purpose === "image" && isMmfAssetHost(url)) {
+        return { ...result, label: "mmf-asset-image" };
+    }
     if (["whole-model", "file", "test"].includes(purpose) && url.origin === ZIP_ORIGIN
         && url.pathname.includes("/generated-zips/") && url.searchParams.get("exp") && url.searchParams.get("sig")) {
         return { ...result, label: "signed-archive" };

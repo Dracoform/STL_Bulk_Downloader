@@ -200,6 +200,61 @@ async function download({ purpose, url, output, accept, cookie, asset, signal },
     }
 }
 
+// Binary STL layout: 80-byte header, uint32 triangle count, then exactly
+// 50 bytes per triangle. A structurally valid STL satisfies
+// size === 84 + 50 * count exactly. ASCII STLs (starting with "solid" and
+// containing facet blocks) have no byte-length relation and are accepted.
+function validateStlStructure(filePath) {
+    let size;
+    try {
+        size = fs.statSync(filePath).size;
+    } catch (_error) {
+        return { valid: false, reason: "unreadable" };
+    }
+    if (!/\.stl(\.part)?$/i.test(filePath)) {
+        return { valid: true, reason: "not-stl" };
+    }
+
+    let head;
+    try {
+        head = Buffer.alloc(Math.min(size, 84));
+        const handle = fs.openSync(filePath, "r");
+        fs.readSync(handle, head, 0, head.length, 0);
+        fs.closeSync(handle);
+    } catch (_error) {
+        return { valid: false, reason: "unreadable", size };
+    }
+
+    if (size >= 84) {
+        const triangleCount = head.readUInt32LE(80);
+        const expected = 84 + triangleCount * 50;
+        if (size === expected) {
+            return { valid: true, reason: "binary", triangleCount, size };
+        }
+        if (triangleCount > 50_000_000) {
+            return { valid: false, reason: "implausible-triangle-count", triangleCount, size };
+        }
+        if (!/^\s*solid\b/i.test(head.toString("utf8"))) {
+            return { valid: false, reason: "size-mismatch", triangleCount, expected, size };
+        }
+    }
+
+    // ASCII STL fallback: no byte-length relation, accepted via facet content.
+    try {
+        const probe = Buffer.alloc(Math.min(size, 4096));
+        const handle = fs.openSync(filePath, "r");
+        fs.readSync(handle, probe, 0, probe.length, 0);
+        fs.closeSync(handle);
+        const text = probe.toString("utf8");
+        if (/^\s*solid\b/i.test(text) && /\bfacet\b|endsolid/i.test(text)) {
+            return { valid: true, reason: "ascii", size };
+        }
+    } catch (_error) {
+        // fall through to structural failure
+    }
+    return { valid: false, reason: size < 84 ? "too-small" : "size-mismatch", size };
+}
+
 async function main() {
     const [purpose, output, accept] = process.argv.slice(2);
     let input = "";
@@ -210,6 +265,17 @@ async function main() {
     }
     const [url, cookie] = input.split("\0");
     const result = await download({ purpose, url, output, accept, cookie });
+    if (["file", "whole-model", "test"].includes(purpose) && output) {
+        const structure = validateStlStructure(output);
+        if (!structure.valid && structure.reason !== "not-stl") {
+            fs.rmSync(output, { force: true });
+            const detail = structure.triangleCount !== undefined
+                ? ` triangleCount=${structure.triangleCount}`
+                : "";
+            const expected = structure.expected !== undefined ? ` expectedSize=${structure.expected}` : "";
+            throw Object.assign(new Error(`STL structure invalid (${structure.reason}) in output file.${detail}${expected} actualSize=${structure.size ?? "unknown"}`), { code: "MMF_STL_STRUCTURE" });
+        }
+    }
     process.stdout.write(`${result.status} ${result.challenge}\n`);
 }
 
@@ -225,4 +291,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { download };
+module.exports = { download, validateStlStructure };
