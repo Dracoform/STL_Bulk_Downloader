@@ -1,4 +1,5 @@
 const { StringDecoder } = require("node:string_decoder");
+const { credentialValues } = require("./mmf-metadata");
 const MAX_LINE = 64 * 1024;
 
 function redactWorkflowLine(line, secrets) {
@@ -7,12 +8,12 @@ function redactWorkflowLine(line, secrets) {
     for (const secret of secrets) {
         output = output.split(secret).join("[redacted]");
     }
-    return output.replace(/https?:\/\/[^\s"'<>]+/gi, "[URL redacted]")
+    return output.replace(/https?:\/\/[^\s"<>]+/gi, "[URL redacted]")
         .replace(/\b((?:set-)?cookie|(?:proxy-)?authorization|x-publishable-api-key)\s*[:=].*$/i, "$1: [redacted]");
 }
 
-function createWorkflowLogFilter(cookie, emit) {
-    const secrets = (cookie || "").split(/;\s*/).map((part) => part.slice(part.indexOf("=") + 1)).filter(Boolean);
+function createWorkflowLogFilter(credentials, emit) {
+    const secrets = credentialValues(typeof credentials === "string" ? { cookie: credentials } : credentials || {});
     const decoder = new StringDecoder("utf8");
     let pending = "";
     let dropped = false;

@@ -33,9 +33,13 @@ emit_progress_event() {
 METADATA_DELAY_SEC="${MMF_METADATA_DELAY_SEC:-6}"
 METADATA_MIN_FREE_MB="${MMF_METADATA_MIN_FREE_MB:-512}"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$SCRIPT_DIR/mmf-http.sh" || exit 90
+# Locate the trusted sibling with shell operations until stdin is detached.
+set +x
+script_source="${BASH_SOURCE[0]}"
+[[ "$script_source" == */* ]] || script_source="./$script_source"
+source "${script_source%/*}/mmf-http.sh" || exit 90
 read_mmf_cookie || exit 90
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$script_source")" && pwd -P)" || exit 90
 MODEL_IDS_FILE="${MMF_MODEL_IDS_PATH:-${SCRIPT_DIR}/model_ids.txt}"
 DOWNLOAD_ROOT="${MMF_DOWNLOAD_ROOT:-${SCRIPT_DIR}/downloads}"
 
@@ -319,22 +323,32 @@ is_valid_metadata_json() {
     grep -Eq "\"id\"[[:space:]]*:[[:space:]]*\"?${expected_id}\"?" "$file" 2>/dev/null && grep -q '"name"' "$file" 2>/dev/null
 }
 
+sanitize_metadata_file() {
+    local source="$1" destination="$2" cleaned
+    cleaned="$(mktemp "${destination}.clean.XXXXXX")" || return 1
+    if "$JQ_CMD" -e -f "$SCRIPT_DIR/mmf-metadata.jq" -- "$source" > "$cleaned" 2>/dev/null &&
+        mv -f -- "$cleaned" "$destination"; then
+        return 0
+    fi
+    rm -f -- "$cleaned"
+    return 1
+}
+
 download_metadata_once() {
     local model_id="$1"
     local output_file="$2"
     local tmp_file="${output_file}.part"
-    local result
     DOWNLOAD_HTTP_CODE=""
     DOWNLOAD_CF_MITIGATED=""
     rm -f "$tmp_file"
 
-    result="$(mmf_http_download metadata "https://www.myminifactory.com/api/v2/objects/$model_id" "$tmp_file" "application/json")"
+    mmf_http_download metadata "https://www.myminifactory.com/api/v2/objects/$model_id" "$tmp_file" "application/json"
     DOWNLOAD_CURL_EXIT=$?
     if [[ "$DOWNLOAD_CURL_EXIT" -eq 90 ]]; then
         rm -f "$tmp_file"
         exit 90
     fi
-    read -r DOWNLOAD_HTTP_CODE DOWNLOAD_CF_MITIGATED <<< "$result"
+    read -r DOWNLOAD_HTTP_CODE DOWNLOAD_CF_MITIGATED <<< "$MMF_HTTP_RESULT"
 }
 
 cleanup_orphan_metadata_parts() {
@@ -350,7 +364,12 @@ cleanup_orphan_metadata_parts() {
     shopt -u nullglob
 }
 
+trap 'cancel_mmf_transfer; exit 130' INT TERM
 resolve_jq_cmd
+if [[ -z "$JQ_CMD" ]]; then
+    echo "[MMF] Download incomplete: jq is required to validate and sanitize metadata." >&2
+    exit 90
+fi
 
 # Check if model_ids.txt exists
 if [[ ! -f "$MODEL_IDS_FILE" ]]; then
@@ -389,9 +408,6 @@ emit_progress_event "{\"step\":\"metadata\",\"event\":\"start\",\"total\":$total
 echo "JSON files will be saved in: $DOWNLOAD_ROOT"
 echo "Rate limited (~10 requests/min, ${METADATA_DELAY_SEC}s delay between requests)"
 echo -e "${CYAN}Minimum free space required before each download: ${METADATA_MIN_FREE_MB} MB${NC}"
-if [[ -z "$JQ_CMD" ]]; then
-    echo -e "${YELLOW}! jq not found: using basic metadata validation only. Install jq for stronger JSON validation.${NC}"
-fi
 echo ""
 
 # Read each ID and download metadata
@@ -401,7 +417,7 @@ while read -r id; do
     [[ -z "$id" ]] && continue
 
     if [[ ! "$id" =~ ^[0-9]+$ ]]; then
-        echo -e "${YELLOW}[SKIP] Invalid model ID entry: '$id'${NC}"
+        echo -e "${YELLOW}[SKIP] Invalid model ID entry${NC}"
         continue
     fi
     
@@ -413,6 +429,10 @@ while read -r id; do
 
     if [[ -f "$final_file" ]] && [[ -s "$final_file" ]]; then
         if is_valid_metadata_json "$final_file" "$id"; then
+            if ! sanitize_metadata_file "$final_file" "$final_file"; then
+                echo "[MMF] Download incomplete: existing metadata could not be sanitized." >&2
+                exit 90
+            fi
             emit_progress_event "{\"step\":\"metadata\",\"event\":\"item\",\"status\":\"skipped\",\"modelId\":\"$id\",\"current\":$current,\"total\":$total}"
             echo -e "${GREEN}[$current/$total] Skipping model $id (metadata already exists — resume safe)${NC}"
             continue
@@ -467,11 +487,12 @@ while read -r id; do
         echo -e "${RED}Failed metadata validation for model $id (truncated/invalid JSON or unexpected content)${NC}"
         rm -f "$tmp_file" "$final_file"
         emit_progress_event "{\"step\":\"metadata\",\"event\":\"item\",\"status\":\"failed\",\"modelId\":\"$id\",\"current\":$current,\"total\":$total}"
-    elif ! mv -f "$tmp_file" "$final_file"; then
-        rm -f "$tmp_file" "$final_file"
+    elif ! sanitize_metadata_file "$tmp_file" "$final_file"; then
+        rm -f "$tmp_file"
         emit_progress_event "{\"step\":\"metadata\",\"event\":\"item\",\"status\":\"failed\",\"modelId\":\"$id\",\"current\":$current,\"total\":$total}"
         abort_no_space "saving metadata file for model $id"
     else
+        rm -f "$tmp_file"
         echo -e "${GREEN}Successfully downloaded metadata for model $id${NC}"
         CLOUDFLARE_COOLDOWN_STAGE=0
         APP_THROTTLE_STAGE=0

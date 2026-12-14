@@ -1,6 +1,8 @@
 # Read one cookie from private stdin, then detach stdin from the workflow.
 read_mmf_cookie() {
+    set +a
     unset COOKIE MMF_COOKIE MMF_MEDUSA_JWT MMF_PUBLISHABLE_KEY
+    unset download_url image_url test_line download_data
     if [[ -t 0 ]]; then
         printf '%s\n' '[MMF] Download incomplete: supply the cookie over private stdin.' >&2
         return 90
@@ -15,30 +17,98 @@ read_mmf_cookie() {
     fi
 }
 
-# The desktop supplies its runtime. Standalone workflows use Node.js.
+scoped_mmf_cookie() {
+    local -a fields
+    local field php="" clearance="" value
+    local php_pattern='^[[:space:]]*PHPSESSID=([^,;[:space:][:cntrl:]]+)[[:space:]]*$'
+    local clearance_pattern='^[[:space:]]*cf_clearance=([^,;[:space:][:cntrl:]]+)[[:space:]]*$'
+    export -n fields field php clearance value
+    IFS=';' read -r -a fields <<< "$COOKIE"
+    for field in "${fields[@]}"; do
+        if [[ "$field" =~ $php_pattern ]]; then
+            value="${BASH_REMATCH[1]}"
+            [[ -z "$php" || "$php" == "$value" ]] || return 90
+            php="$value"
+        elif [[ "$field" =~ $clearance_pattern ]]; then
+            value="${BASH_REMATCH[1]}"
+            [[ -z "$clearance" || "$clearance" == "$value" ]] || return 90
+            clearance="$value"
+        fi
+    done
+    [[ -n "$php" && -n "$clearance" ]] || return 90
+    printf 'PHPSESSID=%s; cf_clearance=%s' "$php" "$clearance"
+}
+
+# Transfer state stays in the calling shell so its signal trap can stop and
+# reap the actual worker while Bash is waiting for it.
+MMF_HTTP_PID=""
+MMF_HTTP_STATUS_FILE=""
+MMF_HTTP_PART=""
+MMF_HTTP_RESULT=""
+
+cancel_mmf_transfer() {
+    if [[ -n "$MMF_HTTP_PID" ]]; then
+        kill -KILL "$MMF_HTTP_PID" 2>/dev/null || true
+        wait "$MMF_HTTP_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$MMF_HTTP_STATUS_FILE" ]]; then rm -f -- "$MMF_HTTP_STATUS_FILE"; fi
+    if [[ -n "$MMF_HTTP_PART" ]]; then rm -f -- "$MMF_HTTP_PART"; fi
+}
+
 mmf_http_download() {
-    local purpose="$1" url="$2" output="$3" accept="$4"
-    local runtime="${MMF_HTTP_ELECTRON:-node}"
+    local purpose="$1" url output="$3" accept="$4"
+    local runtime="${MMF_HTTP_ELECTRON:-node}" secret="" status needs_cookie=0
+    export -n url secret
+    url="$2"
+    local metadata='^https://www\.myminifactory\.com/api/v2/objects/[0-9]+$'
+    local whole='^https://www\.myminifactory\.com/download/[0-9]+$'
+    local file='^https://www\.myminifactory\.com/download/[0-9]+\?downloadfile=[^&#[:space:]]+$'
+    MMF_HTTP_RESULT=""
+
+    case "$purpose" in
+        metadata) [[ "$url" =~ $metadata ]] && needs_cookie=1 ;;
+        whole-model) [[ "$url" =~ $whole ]] && needs_cookie=1 ;;
+        test|file) [[ "$url" =~ $file ]] && needs_cookie=1 ;;
+    esac
+    if [[ "$needs_cookie" -eq 1 ]] && ! secret="$(scoped_mmf_cookie)"; then
+        printf '%s\n' '[MMF] Download incomplete: supply both unambiguous MMF session cookies.' >&2
+        return 90
+    fi
 
     if ! command -v "$runtime" >/dev/null 2>&1 || [[ ! -f "$SCRIPT_DIR/electron/mmf-download.js" ]]; then
         printf '%s\n' '[MMF] Download incomplete: HTTP runtime unavailable.' >&2
         return 90
     fi
 
-    # Use stdin for credentials and URLs so neither appears in the transport arguments.
-    printf '%s\0%s' "$url" "$COOKIE" | (
-        unset MMF_COOKIE MMF_MEDUSA_JWT MMF_PUBLISHABLE_KEY
+    MMF_HTTP_STATUS_FILE="$(mktemp "${TMPDIR:-/tmp}/mmf-http.XXXXXX")" || return 23
+    MMF_HTTP_PART="$output"
+    (
+        unset COOKIE MMF_COOKIE MMF_MEDUSA_JWT MMF_PUBLISHABLE_KEY NODE_OPTIONS NODE_PATH
+        unset NODE_TLS_REJECT_UNAUTHORIZED NODE_EXTRA_CA_CERTS SSL_CERT_FILE SSL_CERT_DIR
+        unset NODE_USE_ENV_PROXY HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
         if [[ -n "${MMF_HTTP_ELECTRON:-}" ]]; then
             export ELECTRON_RUN_AS_NODE=1
+        else
+            unset ELECTRON_RUN_AS_NODE
         fi
         exec "$runtime" "$SCRIPT_DIR/electron/mmf-download.js" "$purpose" "$output" "$accept"
-    )
+    ) < <(printf '%s\0%s' "$url" "$secret") > "$MMF_HTTP_STATUS_FILE" &
+    MMF_HTTP_PID=$!
+    wait "$MMF_HTTP_PID"
+    status=$?
+    MMF_HTTP_PID=""
+    IFS= read -r MMF_HTTP_RESULT < "$MMF_HTTP_STATUS_FILE" || true
+    rm -f -- "$MMF_HTTP_STATUS_FILE"
+    MMF_HTTP_STATUS_FILE=""
+    MMF_HTTP_PART=""
+    return "$status"
 }
 
-# Keep data framing separate from URL validation. Reject controls before the shell
-# can discard trailing newlines in a command substitution.
+# Keep URL validation ahead of command substitution's line-ending removal.
 decode_download_url() {
-    printf '%s\n' "$1" | "$JQ_CMD" -Rr '
+    local decoded
+    decoded="$(printf '%s\n' "$1" | "$JQ_CMD" -Rr '
         @base64d | if test("[^\u0021-\u007e]") then "invalid-url" else . end
-    ' 2>/dev/null || printf '%s' invalid-url
+    ' 2>/dev/null)" || decoded=invalid-url
+    printf '%s' "${decoded%$'\r'}"
 }

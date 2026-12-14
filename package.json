@@ -21,7 +21,9 @@
     "asar": true,
     "asarUnpack": [
       "*.sh",
+      "mmf-metadata.jq",
       "electron/mmf-download.js",
+      "electron/mmf-metadata.js",
       "electron/mmf-request-policy.js",
       "electron/mmf-public-network.js",
       "*.ps1",
@@ -38,6 +40,7 @@
       "build/**/*",
       "tools/**/*",
       "*.sh",
+      "mmf-metadata.jq",
       "*.ps1",
       "*.md",
       "LICENSE",

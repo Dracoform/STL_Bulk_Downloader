@@ -1,0 +1,23 @@
+# Enforce the on-disk metadata boundary, including existing Step 1 files.
+def scrub:
+    if type == "string" then
+        if test("^https://www\\.myminifactory\\.com/download/[0-9]+\\?downloadfile=[^&#[:space:]]+$") then .
+        else
+            gsub("https?://(?:dlcc\\.myminifactory\\.com[^\\s\"<>]*|[^\\s\"<>]*\\?[^\\s\"<>]*)"; "[URL redacted]"; "i")
+            | gsub("\\b(?:PHPSESSID|cf_clearance|authorization|x-publishable-api-key)\\s*[:=][^\r\n]*"; "[redacted]"; "i")
+        end
+    elif type == "object" then
+        with_entries(select(.key | test("^(cookie|set[-_]?cookie|phpsessid|cf_clearance|authorization|proxy[-_]?authorization|x[-_]?publishable[-_]?api[-_]?key|medusa[-_]?(jwt|auth[-_]?token|publishable[-_]?key)|(access|refresh)[-_]?token|sig(nature)?)$"; "i") | not)
+            | .key |= scrub)
+    else . end;
+
+.id as $id
+| if ($id | tostring | test("^[0-9]+$")) and (.files.items | type == "array") then
+    .files.items |= map(
+        if (.filename | type == "string" and length > 0 and . == scrub) and
+           (.download_url | type == "string" and test("^https://dlcc\\.myminifactory\\.com/(?:[^?#]*/)?generated-zips/[^?#]+\\?[^#]+$") and test("[?&]exp=[^&#]+") and test("[?&]sig=[^&#]+")) then
+            .download_url = ("https://www.myminifactory.com/download/" + ($id | tostring) + "?downloadfile=" + (.filename | @uri))
+        else . end
+    )
+else . end
+| walk(scrub)

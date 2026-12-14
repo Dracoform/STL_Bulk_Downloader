@@ -3,9 +3,13 @@ const fs = require("node:fs");
 const { pipeline } = require("node:stream/promises");
 const { classifyDownload, scopedCookieHeader } = require("./mmf-request-policy");
 const { publicLookup } = require("./mmf-public-network");
+const { scrubMetadata } = require("./mmf-metadata");
+const { rootCertificates } = require("node:tls");
 
 const REDIRECT_STATUS = new Set([301, 302, 303, 307, 308]);
 const MAX_REDIRECTS = 5;
+const MAX_METADATA_BYTES = 16 * 1024 * 1024;
+const MAX_ERROR_BYTES = 64 * 1024;
 
 function makeRequest(route, { cookie, accept }) {
     const headers = {
@@ -22,7 +26,9 @@ function makeRequest(route, { cookie, accept }) {
             path: route.target,
             headers,
             lookup: publicLookup,
-            agent: false
+            agent: false,
+            rejectUnauthorized: true,
+            ca: rootCertificates
         }, resolve);
         request.setTimeout(120000, () => request.destroy(new Error("Timeout")));
         request.on("error", reject);
@@ -34,6 +40,33 @@ function policyError(reason, route, hop) {
     const error = new Error(`${reason} (route=${route}, hop=${hop})`);
     error.code = "MMF_DESTINATION_BLOCKED";
     return error;
+}
+
+async function readBoundedBody(response, limit) {
+    let count = 0;
+    const chunks = [];
+    for await (const chunk of response) {
+        const bytes = Buffer.from(chunk);
+        count += bytes.length;
+        if (count > limit) return null;
+        chunks.push(bytes);
+    }
+    return Buffer.concat(chunks).toString("utf8");
+}
+
+async function saveAsset(response, output) {
+    let handle;
+    try {
+        handle = await fs.promises.open(output, "wx", 0o600);
+        await pipeline(response, handle.createWriteStream());
+    } catch (error) {
+        response.destroy();
+        if (handle) {
+            await handle.close();
+            await fs.promises.rm(output, { force: true });
+        }
+        throw error;
+    }
 }
 
 async function download({ purpose, url, output, accept, cookie }, request = makeRequest) {
@@ -50,6 +83,9 @@ async function download({ purpose, url, output, accept, cookie }, request = make
         if (visitedExternal && route.cookie) {
             throw policyError("external-to-account-redirect", source, hop);
         }
+        if (route.cookie && !accountCookie) {
+            throw policyError("missing-scoped-cookie", route.label, hop);
+        }
         visitedExternal ||= !route.cookie;
         let response;
         try {
@@ -61,15 +97,37 @@ async function download({ purpose, url, output, accept, cookie }, request = make
             throw error;
         }
         if (!REDIRECT_STATUS.has(response.statusCode)) {
+            const status = response.statusCode;
+            let challenge = response.headers["cf-mitigated"] === "challenge" ? "challenge" : "";
+            if (status !== 200) {
+                const body = await readBoundedBody(response, MAX_ERROR_BYTES);
+                if (!challenge && status === 403 && body && /(?:\/cdn-cgi\/challenge-platform\/|cf-chl-)/i.test(body)) {
+                    challenge = "challenge";
+                }
+                return { status, challenge };
+            }
             if (response.headers["content-encoding"] && response.headers["content-encoding"] !== "identity") {
                 response.destroy();
                 throw new Error("Unsupported response encoding");
             }
-            await pipeline(response, fs.createWriteStream(output, { flags: "wx", mode: 0o600 }));
-            return {
-                status: response.statusCode,
-                challenge: response.headers["cf-mitigated"] === "challenge" ? "challenge" : ""
-            };
+            if (purpose === "metadata") {
+                const body = await readBoundedBody(response, MAX_METADATA_BYTES);
+                const modelId = route.url.pathname.split("/").pop();
+                let record;
+                try {
+                    record = JSON.parse(body);
+                } catch (_error) {
+                    return { status: 422, challenge: "" };
+                }
+                if (!record || String(record.id) !== modelId || typeof record.name !== "string") {
+                    return { status: 422, challenge: "" };
+                }
+                const safe = scrubMetadata(record, { cookie: accountCookie }, { downloadRoutes: true });
+                await fs.promises.writeFile(output, JSON.stringify(safe), { flag: "wx", mode: 0o600 });
+            } else {
+                await saveAsset(response, output);
+            }
+            return { status, challenge };
         }
 
         const locations = response.headersDistinct?.location ?? [response.headers.location];
@@ -98,6 +156,7 @@ async function main() {
     process.stdin.setEncoding("utf8");
     for await (const chunk of process.stdin) {
         input += chunk;
+        if (input.length > 128 * 1024) throw new Error("Transfer input exceeds its limit.");
     }
     const [url, cookie] = input.split("\0");
     const result = await download({ purpose, url, output, accept, cookie });

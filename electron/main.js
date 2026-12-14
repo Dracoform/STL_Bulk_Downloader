@@ -6,6 +6,7 @@ const { createDesktopIpcRegistrar, protectDesktopNavigation } = require("./deskt
 const fs = require("fs");
 const https = require("https");
 const { classifyAccountCheck, sessionResult } = require("./session-check");
+const { scrubMetadata } = require("./mmf-metadata");
 const { createMmfJsonTransport } = require("./mmf-json-transport");
 const { createWorkflowLogFilter } = require("./workflow-diagnostics");
 const { createFolderGrants } = require("./folder-grants");
@@ -1423,7 +1424,7 @@ function readModelJsonFile(payload) {
             filePath,
             downloadsPath: runtime.downloadsPath,
             validJson: true,
-            prettyJson: JSON.stringify(parsed, null, 2)
+            prettyJson: JSON.stringify(scrubMetadata(parsed, desktopCredentials.getSession()), null, 2)
         };
     } catch (_error) {
         return {
@@ -1432,7 +1433,7 @@ function readModelJsonFile(payload) {
             filePath,
             downloadsPath: runtime.downloadsPath,
             validJson: false,
-            prettyJson: rawText
+            prettyJson: "The file does not contain valid JSON."
         };
     }
 }
@@ -1774,7 +1775,7 @@ async function resolveOwnModelIds(rawConfig, signal) {
         }
 
         saveSettingsToDisk({ mmfAccountId: result.mmfId, mmfUsername: result.username });
-        return result;
+        return scrubMetadata(result, saved);
     } catch (error) {
         return {
             ok: false,
@@ -1861,8 +1862,8 @@ function startProcessRun(plan) {
         warnings: plan.warnings || []
     });
 
-    const stdout = createWorkflowLogFilter(plan.cookie, (text) => emitWorkflowLog(runId, "stdout", text));
-    const stderr = createWorkflowLogFilter(plan.cookie, (text) => emitWorkflowLog(runId, "stderr", text));
+    const stdout = createWorkflowLogFilter(desktopCredentials.getSession(), (text) => emitWorkflowLog(runId, "stdout", text));
+    const stderr = createWorkflowLogFilter(desktopCredentials.getSession(), (text) => emitWorkflowLog(runId, "stderr", text));
     child.stdout.on("data", stdout.push);
     child.stderr.on("data", stderr.push);
 
@@ -2354,7 +2355,7 @@ handleDesktopIpc("desktop:get-category-taxonomy", async () => {
 });
 
 handleDesktopIpc("desktop:load-settings", async () => {
-    return { ...loadPreferencesFromDisk(), credentialStatus: currentCredentialStatus() };
+    return { ...scrubMetadata(loadPreferencesFromDisk(), desktopCredentials.getSession()), credentialStatus: currentCredentialStatus() };
 });
 
 handleDesktopIpc("desktop:save-settings", async (_event, payload) => {
@@ -2362,7 +2363,7 @@ handleDesktopIpc("desktop:save-settings", async (_event, payload) => {
         return { ok: false, code: "stale-session" };
     }
     const { mmfAccountId, mmfUsername, mmfSessionBlock, sessionCapturedAt, ...preferences } = payload;
-    return saveSettingsToDisk(preferences);
+    return scrubMetadata(saveSettingsToDisk(preferences), desktopCredentials.getSession());
 });
 
 handleDesktopIpc("desktop:import-session", async (_event, payload) => {

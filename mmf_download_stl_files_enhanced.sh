@@ -55,9 +55,13 @@ NC='\033[0m' # No Color
 # - Various _ga and _pk tracking cookies
 #
 # If you're missing cf_clearance, you'll get "enable Javascript" errors
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-source "$SCRIPT_DIR/mmf-http.sh" || exit 90
+# Locate the trusted sibling with shell operations until stdin is detached.
+set +x
+script_source="${BASH_SOURCE[0]}"
+[[ "$script_source" == */* ]] || script_source="./$script_source"
+source "${script_source%/*}/mmf-http.sh" || exit 90
 read_mmf_cookie || exit 90
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$script_source")" && pwd -P)" || exit 90
 # ============================================================================
 
 # Configuration
@@ -236,19 +240,11 @@ fi
 
 # Function to validate cookie format
 validate_cookie() {
-    if [[ ! "$COOKIE" =~ PHPSESSID ]]; then
-        echo -e "${YELLOW}WARNING: Cookie missing PHPSESSID - this may not work${NC}"
-    fi
-    
-    if [[ ! "$COOKIE" =~ cf_clearance ]]; then
-        echo -e "${YELLOW}WARNING: Cookie missing cf_clearance (Cloudflare token)${NC}"
-        echo "This is the most common cause of 'enable Javascript' errors."
-        echo "Make sure you copied the cookie from a DOWNLOAD request, not a page view."
+    if ! scoped_mmf_cookie >/dev/null; then
+        echo "[MMF] Download incomplete: supply both unambiguous MMF session cookies." >&2
         return 1
     fi
-    
-    echo -e "${GREEN}[OK] Cookie format looks valid${NC}"
-    return 0
+    echo -e "${GREEN}[OK] Both cookie fields are present${NC}"
 }
 
 # Function to check if downloaded file is an HTML error page
@@ -1077,7 +1073,6 @@ download_file_with_guards() {
     local logical_name="$5"
     local tmp_path="${output_path}.part"
     local purpose="$6"
-    local result
 
     DOWNLOAD_LAST_CURL_EXIT=0
     DOWNLOAD_LAST_HTTP_CODE=""
@@ -1091,9 +1086,9 @@ download_file_with_guards() {
     fi
 
     rm -f "$tmp_path"
-    result="$(mmf_http_download "$purpose" "$download_url" "$tmp_path" "$accept_header")"
+    mmf_http_download "$purpose" "$download_url" "$tmp_path" "$accept_header"
     DOWNLOAD_LAST_CURL_EXIT=$?
-    read -r DOWNLOAD_LAST_HTTP_CODE DOWNLOAD_LAST_CF_MITIGATED <<< "$result"
+    read -r DOWNLOAD_LAST_HTTP_CODE DOWNLOAD_LAST_CF_MITIGATED <<< "$MMF_HTTP_RESULT"
 
     if [[ "$DOWNLOAD_LAST_CURL_EXIT" -eq 90 ]]; then
         rm -f "$tmp_path"
@@ -1228,6 +1223,7 @@ finalize_model_staging_dir() {
 # A 140 GB run gets killed at least once. Leave nothing half-written behind.
 cleanup_on_interrupt() {
     trap - INT TERM
+    cancel_mmf_transfer
     echo ""
     echo -e "${YELLOW}Interrupted — cleaning up partial downloads...${NC}"
 
@@ -2272,11 +2268,11 @@ run_zip_compress() {
         batch_end=$((index + batch_size))
         batch_files=("${files_to_zip[@]:index:batch_size}")
         if [[ "$grow_mode" -eq 0 ]]; then
-            (cd "$model_dir" && "$zip_exe" "${zip_store_flags[@]}" "$archive_name" "${batch_files[@]}") 2>>"$zip_stderr"
+            (cd "$model_dir" && "$zip_exe" "${zip_store_flags[@]}" "./$archive_name" "${batch_files[@]/#/./}") 2>>"$zip_stderr"
             compression_exit=$?
             grow_mode=1
         else
-            (cd "$model_dir" && "$zip_exe" "${zip_grow_flags[@]}" "$archive_name" "${batch_files[@]}") 2>>"$zip_stderr"
+            (cd "$model_dir" && "$zip_exe" "${zip_grow_flags[@]}" "./$archive_name" "${batch_files[@]/#/./}") 2>>"$zip_stderr"
             compression_exit=$?
         fi
 
@@ -2309,11 +2305,11 @@ run_zip_compress() {
             batch_end=$((index + batch_size))
             batch_files=("${files_to_zip[@]:index:batch_size}")
             if [[ "$grow_mode" -eq 0 ]]; then
-                (cd "$model_dir" && "$zip_exe" "${zip_store_flags[@]}" "$archive_name" "${batch_files[@]}") 2>>"$zip_stderr"
+                (cd "$model_dir" && "$zip_exe" "${zip_store_flags[@]}" "./$archive_name" "${batch_files[@]/#/./}") 2>>"$zip_stderr"
                 compression_exit=$?
                 grow_mode=1
             else
-                (cd "$model_dir" && "$zip_exe" "${zip_grow_flags[@]}" "$archive_name" "${batch_files[@]}") 2>>"$zip_stderr"
+                (cd "$model_dir" && "$zip_exe" "${zip_grow_flags[@]}" "./$archive_name" "${batch_files[@]/#/./}") 2>>"$zip_stderr"
                 compression_exit=$?
             fi
 
@@ -2397,7 +2393,8 @@ write_compact_model_json() {
     # description that way is invisible until much later.
     live_description="$($JQ_CMD -r '.description // ""' "$source_json" 2>/dev/null)"
     if [[ -z "$live_description" ]] && [[ -f "$output_json" ]]; then
-        cached_description="$($JQ_CMD -r '.description // ""' "$output_json" 2>/dev/null)"
+        cached_description="$("$JQ_CMD" -f "$SCRIPT_DIR/mmf-metadata.jq" -- "$output_json" 2>/dev/null |
+            "$JQ_CMD" -r '.description // ""' 2>/dev/null)"
         if [[ -n "$cached_description" ]]; then
             echo -e "  ${YELLOW}[META] Live metadata has no description; keeping the one already on disk.${NC}"
         fi
@@ -3084,14 +3081,6 @@ if ! command -v jq &> /dev/null; then
         JQ_CMD="${SCRIPT_DIR}/jq.exe"
     elif [[ -f "${SCRIPT_DIR}/jq" ]]; then
         JQ_CMD="${SCRIPT_DIR}/jq"
-    elif [[ -f "../jq.exe" ]]; then
-        JQ_CMD="../jq.exe"
-    elif [[ -f "../jq" ]]; then
-        JQ_CMD="../jq"
-    elif [[ -f "./jq.exe" ]]; then
-        JQ_CMD="./jq.exe"
-    elif [[ -f "./jq" ]]; then
-        JQ_CMD="./jq"
     else
         echo -e "${RED}Error: jq not found. Download from https://github.com/stedolan/jq/releases${NC}"
         echo "Place jq or jq.exe in the same directory as this script"
@@ -3113,10 +3102,19 @@ load_model_ids_filter
 # Count JSON files selected for this run.
 shopt -s nullglob
 model_json_files=()
+METADATA_VIEW="$(mktemp -d "${TMPDIR:-/tmp}/mmf-metadata.XXXXXX")" || exit 23
+trap 'rm -rf -- "$METADATA_VIEW"' EXIT
 for json_candidate in ../model_*.json; do
-    json_model_id=$(basename "$json_candidate" | sed 's/model_//; s/.json//')
+    json_name="${json_candidate##*/}"
+    [[ "$json_name" =~ ^model_([0-9]+)\.json$ ]] || continue
+    json_model_id="${BASH_REMATCH[1]}"
     if is_model_id_selected "$json_model_id"; then
-        model_json_files+=("$json_candidate")
+        safe_json="$METADATA_VIEW/$json_name"
+        if ! "$JQ_CMD" -e -f "$SCRIPT_DIR/mmf-metadata.jq" -- "$json_candidate" > "$safe_json" 2>/dev/null; then
+            echo "[MMF] Download incomplete: unreadable metadata for model $json_model_id." >&2
+            exit 90
+        fi
+        model_json_files+=("$safe_json")
     fi
 done
 shopt -u nullglob
@@ -3162,7 +3160,7 @@ if [[ "$TEST_MODE" == true ]]; then
     echo -e "${YELLOW}=======================================${NC}"
     echo -e "${YELLOW}   RUNNING IN TEST MODE${NC}"
     echo -e "${YELLOW}=======================================${NC}"
-    echo "Testing with first available model to verify cookie and setup..."
+    echo "Testing one transfer from the first available model..."
     emit_progress_event "{\"step\":\"test\",\"event\":\"start\"}"
     echo ""
     
@@ -3204,7 +3202,7 @@ if [[ "$TEST_MODE" == true ]]; then
                     echo -e "  Successfully downloaded ${CYAN}$filename${NC} (${file_size} bytes)"
                     echo "  File appears to be valid (not an error page)"
                     echo ""
-                    echo -e "${GREEN}Cookie is working! You can now run the full download:${NC}"
+                    echo -e "${GREEN}Transfer test passed. You can now run the full download:${NC}"
                     echo "  bash $(basename "$0")"
                     rm -f "$test_file"
                     emit_progress_event "{\"step\":\"test\",\"event\":\"done\"}"
