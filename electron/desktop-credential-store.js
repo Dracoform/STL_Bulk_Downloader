@@ -1,5 +1,5 @@
 const fs = require("node:fs");
-const { createHash } = require("node:crypto");
+const { createHash, randomUUID } = require("node:crypto");
 const path = require("node:path");
 
 const SECRET_KEYS = ["cookie", "medusaJwt", "medusaPublishableKey"];
@@ -11,6 +11,7 @@ function withoutSecrets(record) {
         delete clean[key];
     }
     delete clean.secretsEncrypted;
+    delete clean.credentialMigration;
     return clean;
 }
 
@@ -18,6 +19,14 @@ function credentialsFrom(record) {
     return Object.fromEntries(SECRET_KEYS.map((key) => [
         key, typeof record?.[key] === "string" ? record[key] : ""
     ]));
+}
+
+function assertCredentialShape(record) {
+    if (record === null) return;
+    if (typeof record !== "object" || Array.isArray(record)
+        || SECRET_KEYS.some((key) => Object.hasOwn(record, key) && typeof record[key] !== "string")) {
+        throw new Error("Invalid credential record");
+    }
 }
 
 const SESSION_PREFERENCE_KEYS = [
@@ -68,7 +77,7 @@ function readRecord(file) {
     return result;
 }
 
-function writePrivateText(file, content) {
+function writePrivateText(file, content, beforeReplace) {
     const folder = path.dirname(file);
     const stage = fs.mkdtempSync(path.join(folder, ".settings-"));
     const pending = path.join(stage, "pending");
@@ -80,6 +89,7 @@ function writePrivateText(file, content) {
         } finally {
             fs.closeSync(handle);
         }
+        beforeReplace?.();
         fs.renameSync(pending, file);
         if (process.platform !== "win32") {
             const directory = fs.openSync(folder, "r");
@@ -94,8 +104,8 @@ function writePrivateText(file, content) {
     }
 }
 
-function writePrivateRecord(file, record) {
-    writePrivateText(file, JSON.stringify(record, null, 2));
+function writePrivateRecord(file, record, beforeReplace) {
+    writePrivateText(file, JSON.stringify(record, null, 2), beforeReplace);
 }
 
 function createDesktopCredentialStore({
@@ -107,7 +117,7 @@ function createDesktopCredentialStore({
     write = writePrivateRecord
 }) {
     let active;
-    let cleared = false;
+    let initialized = false;
 
     function protectionAvailable() {
         try {
@@ -123,43 +133,61 @@ function createDesktopCredentialStore({
     }
 
     function savePreferences(preferences) {
-        write(preferencesFile, withoutSecrets(preferences));
+        const record = withoutSecrets(preferences);
+        try {
+            write(preferencesFile, record);
+        } catch (error) {
+            // If publication committed, let the caller install the corresponding revision.
+            if (JSON.stringify(readRecord(preferencesFile)) !== JSON.stringify(record)) throw error;
+        }
     }
 
     function decryptProtected(record) {
-        if (record.version !== 1 || typeof record.ciphertext !== "string" || !protectionAvailable()) {
+        if (![1, 2].includes(record.version) || typeof record.ciphertext !== "string" || !protectionAvailable()) {
             throw new Error("Protected storage unavailable");
         }
         const decoded = JSON.parse(safeStorage.decryptString(Buffer.from(record.ciphertext, "base64")));
         return credentialsFrom(decoded);
     }
 
+    function migrationCommitted(record) {
+        if (typeof record.migration !== "string") return false;
+        const legacy = readRecord(legacyFile);
+        return legacy?.credentialMigration === record.migration
+            && SECRET_KEYS.every((key) => !Object.hasOwn(legacy, key));
+    }
+
     function protectedCredentials() {
         const record = readRecord(protectedFile);
-        return record ? decryptProtected(record) : null;
+        if (!record) return null;
+        const credentials = decryptProtected(record);
+        return record.version === 2 && !migrationCommitted(record) ? null : credentials;
     }
 
     function getSession() {
-        if (cleared || active) {
-            return credentialsFrom(active);
+        if (!initialized) {
+            initialized = true;
+            try {
+                active = protectedCredentials();
+            } catch (_error) {
+                active = null;
+            }
         }
-        try {
-            return credentialsFrom(protectedCredentials());
-        } catch (_error) {
-            return credentialsFrom(null);
-        }
+        return credentialsFrom(active);
     }
 
     function setSession(credentials) {
         active = credentialsFrom(credentials);
-        cleared = false;
+        initialized = true;
     }
 
     function status() {
         let legacy = "none";
         let remembered = "none";
         try {
-            const values = Object.values(credentialsFrom(readRecord(legacyFile))).filter(Boolean);
+            const record = readRecord(legacyFile);
+            assertCredentialShape(record);
+            const values = Object.values(credentialsFrom(record)).filter(Boolean);
             if (values.length) {
                 legacy = values.some((value) => !value.startsWith("enc:")) ? "plaintext" : "encrypted";
             }
@@ -167,7 +195,8 @@ function createDesktopCredentialStore({
             legacy = "unreadable";
         }
         try {
-            remembered = protectedCredentials() ? "available" : "none";
+            const saved = protectedCredentials();
+            remembered = saved ? "available" : readRecord(protectedFile) ? "incomplete" : "none";
         } catch (_error) {
             remembered = "unreadable";
         }
@@ -183,15 +212,37 @@ function createDesktopCredentialStore({
         };
     }
 
-    function saveProtected(credentials) {
+    function encryptedRecord(credentials, migration) {
         const expected = JSON.stringify(credentials);
         const encrypted = safeStorage.encryptString(expected);
         if (safeStorage.decryptString(encrypted) !== expected) {
             throw new Error("Protected storage verification failed");
         }
-        write(protectedFile, { version: 1, ciphertext: encrypted.toString("base64") });
-        if (JSON.stringify(protectedCredentials()) !== expected) {
-            throw new Error("Protected storage readback failed");
+        return migration
+            ? { version: 2, migration, ciphertext: encrypted.toString("base64") }
+            : { version: 1, ciphertext: encrypted.toString("base64") };
+    }
+
+    function saveProtected(credentials) {
+        // Stage and verify remember writes without touching the old committed file.
+        const dir = fs.mkdtempSync(path.join(path.dirname(protectedFile), ".remember-"));
+        const pending = path.join(dir, "pending");
+        try {
+            write(pending, encryptedRecord(credentials));
+            const candidate = readRecord(pending);
+            if (JSON.stringify(decryptProtected(candidate)) !== JSON.stringify(credentials)) {
+                throw new Error("Protected storage readback failed");
+            }
+            writePrivateRecord(protectedFile, candidate);
+        } catch (error) {
+            const saved = protectedCredentials();
+            if (JSON.stringify(saved) !== JSON.stringify(credentials)) throw error;
+        } finally {
+            try {
+                fs.rmSync(dir, { recursive: true, force: true });
+            } catch (_error) {
+                // Staging contains only ciphertext. Cleanup cannot undo publication.
+            }
         }
     }
 
@@ -240,7 +291,9 @@ function createDesktopCredentialStore({
         }
 
         try {
-            const old = readRecord(legacyFile);
+            const snapshot = fs.readFileSync(legacyFile, "utf8");
+            const old = JSON.parse(snapshot);
+            assertCredentialShape(old);
             const credentials = credentialsFrom(old);
             if (!Object.values(credentials).some(Boolean)) {
                 return { ok: false, code: "legacy-missing" };
@@ -251,29 +304,55 @@ function createDesktopCredentialStore({
                 }
             }
 
-            // After an interruption a verified protected copy can already exist.
-            // Never replace a different saved session with older credentials.
             const saved = protectedCredentials();
             if (saved && JSON.stringify(saved) !== JSON.stringify(credentials)) {
                 return { ok: false, code: "different-session-saved" };
             }
+            // Only the matching legacy replacement can commit a pending record,
+            // including when the app is interrupted immediately after that rename.
+            const migration = randomUUID();
             if (!saved) {
-                saveProtected(credentials);
+                const pending = encryptedRecord(credentials, migration);
+                write(protectedFile, pending);
+                const stored = readRecord(protectedFile);
+                if (stored?.migration !== migration ||
+                    JSON.stringify(decryptProtected(stored)) !== JSON.stringify(credentials)) {
+                    throw new Error("Protected storage readback failed");
+                }
             }
-            if (JSON.stringify(readRecord(legacyFile)) !== JSON.stringify(old)) {
-                return { ok: false, code: "legacy-changed" };
+            const verifySnapshot = () => {
+                if (fs.readFileSync(legacyFile, "utf8") !== snapshot) {
+                    const error = new Error("Legacy settings changed");
+                    error.code = "legacy-changed";
+                    throw error;
+                }
+            };
+            verifySnapshot();
+            try {
+                write(legacyFile, { ...withoutSecrets(old), credentialMigration: migration }, verifySnapshot);
+            } catch (error) {
+                if (!migrationCommitted({ migration })) throw error;
             }
-            write(legacyFile, withoutSecrets(old));
+
+            if (!saved) {
+                // The marker is already committed. A failed finalization leaves
+                // a recoverable version 2 record and the same effective session.
+                try {
+                    saveProtected(credentials);
+                } catch (_error) {
+                    // The marker and verified ciphertext are sufficient to reopen.
+                }
+            }
             setSession(credentials);
             return { ok: true };
-        } catch (_error) {
-            return { ok: false, code: "migration-incomplete" };
+        } catch (error) {
+            return { ok: false, code: error.code === "legacy-changed" ? error.code
+                : error.code === "ENOENT" ? "legacy-missing" : "migration-incomplete" };
         }
     }
 
     function clearSession() {
-        active = undefined;
-        cleared = true;
+        setSession(null);
         try {
             fs.rmSync(protectedFile, { force: true });
             return { ok: true };

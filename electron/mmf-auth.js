@@ -13,6 +13,7 @@ let authGeneration = 0;
 const authWindows = new Set();
 const allowedAuthContents = new Map();
 const capturedPublishableKeys = new Map();
+const navigationRevisions = new WeakMap();
 
 function getMmfSession() {
     return session.fromPartition(MMF_PARTITION);
@@ -21,7 +22,7 @@ function getMmfSession() {
 function isMmfPage(url) {
     try {
         const parsed = new URL(url);
-        return parsed.origin === MMF_ORIGIN && !parsed.username && !parsed.password;
+        return parsed.protocol === "https:" && parsed.origin === MMF_ORIGIN && !parsed.username && !parsed.password;
     } catch (_error) {
         return false;
     }
@@ -52,7 +53,12 @@ function createMmfWindow(options) {
     authWindows.add(window);
     const { webContents } = window;
     allowedAuthContents.set(webContents.id, webContents);
-    webContents.on("did-start-navigation", () => capturedPublishableKeys.delete(webContents.id));
+    navigationRevisions.set(webContents, 0);
+    webContents.on("did-start-navigation", (_event, _url, _inPlace, isMainFrame) => {
+        if (isMainFrame === false) return;
+        navigationRevisions.set(webContents, navigationRevisions.get(webContents) + 1);
+        capturedPublishableKeys.delete(webContents.id);
+    });
     window.once("closed", () => {
         authWindows.delete(window);
         allowedAuthContents.delete(webContents.id);
@@ -114,47 +120,31 @@ function profileUrlForUsername(account) {
 }
 
 async function readLocalStorageSnapshot(webContents) {
-    if (!webContents || webContents.isDestroyed()) {
-        return {
-            medusaJwt: "",
-            username: ""
-        };
-    }
+    if (!webContents || webContents.isDestroyed()) return null;
 
     const initialUrl = webContents.getURL();
-    if (!isMmfPage(initialUrl)) {
-        return { medusaJwt: "", username: "" };
-    }
+    if (!isMmfPage(initialUrl)) return null;
+    const revision = navigationRevisions.get(webContents);
+    const isCurrent = () => !webContents.isDestroyed() && webContents.getURL() === initialUrl
+        && navigationRevisions.get(webContents) === revision;
 
     try {
         const raw = await webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: `(() => {
-            if (location.origin !== ${JSON.stringify(MMF_ORIGIN)}) {
-                return "{}";
+            if (location.protocol !== "https:" || location.origin !== ${JSON.stringify(MMF_ORIGIN)}) {
+                return "null";
             }
-            const read = (key) => {
-                try {
-                    return localStorage.getItem(key) || "";
-                } catch (_error) {
-                    return "";
-                }
-            };
-
-            return JSON.stringify({ medusaJwt: read("medusa_auth_token") });
+            return JSON.stringify({ medusaJwt: localStorage.getItem("medusa_auth_token") || "" });
         })()` }]);
-
-        if (webContents.isDestroyed() || webContents.getURL() !== initialUrl) {
-            return { medusaJwt: "", username: "" };
-        }
+        if (!isCurrent()) return null;
         const parsed = JSON.parse(raw);
+        if (!parsed) return null;
         return {
             medusaJwt: typeof parsed.medusaJwt === "string" ? parsed.medusaJwt.trim() : "",
-            publishableKey: capturedPublishableKeys.get(webContents.id) || ""
+            publishableKey: capturedPublishableKeys.get(webContents.id) || "",
+            isCurrent
         };
     } catch (_error) {
-        return {
-            medusaJwt: "",
-            username: ""
-        };
+        return null;
     }
 }
 
@@ -193,24 +183,23 @@ function waitForPageLoad(webContents, timeoutMs = PAGE_LOAD_TIMEOUT_MS) {
     });
 }
 
-async function readLocalStorageWithFallback() {
-    if (loginWindow && !loginWindow.isDestroyed()) {
-        const { webContents } = loginWindow;
-        const { timedOut } = await waitForPageLoad(webContents);
-        return timedOut ? { medusaJwt: "", username: "" } : readLocalStorageSnapshot(webContents);
-    }
-
-    const tempWindow = createMmfWindow({ show: false });
+async function readStableBrowserSession(expectedCookie, generation) {
+    const visible = loginWindow && !loginWindow.isDestroyed() ? loginWindow : null;
+    const window = visible || createMmfWindow({ show: false });
     try {
-        await tempWindow.loadURL(MMF_HOME_URL);
-        const { timedOut } = await waitForPageLoad(tempWindow.webContents);
-        return timedOut ? { medusaJwt: "", username: "" } : await readLocalStorageSnapshot(tempWindow.webContents);
+        if (!visible) await window.loadURL(MMF_HOME_URL);
+        const { webContents } = window;
+        const { timedOut } = await waitForPageLoad(webContents);
+        if (timedOut || generation !== authGeneration) return null;
+        const snapshot = await readLocalStorageSnapshot(webContents);
+        if (!snapshot) return null;
+        const finalCookie = buildCookieHeader(await getAllMmfCookies());
+        if (finalCookie !== expectedCookie || !snapshot.isCurrent()) return null;
+        return snapshot;
     } catch (_error) {
-        return { medusaJwt: "", username: "" };
+        return null;
     } finally {
-        if (!tempWindow.isDestroyed()) {
-            tempWindow.close();
-        }
+        if (!visible && !window.isDestroyed()) window.close();
     }
 }
 
@@ -381,8 +370,8 @@ async function captureMmfSession() {
         };
     }
 
-    const storage = await readLocalStorageWithFallback();
-    if (generation !== authGeneration) {
+    const storage = await readStableBrowserSession(cookie, generation);
+    if (!storage || generation !== authGeneration) {
         return { ok: false, message: "The browser session changed during capture." };
     }
 
