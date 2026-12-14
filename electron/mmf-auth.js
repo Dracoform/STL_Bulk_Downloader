@@ -9,6 +9,8 @@ const SHOP_MANAGER_HOST = "api-shop-manager.myminifactory.com";
 const PAGE_LOAD_TIMEOUT_MS = 45000;
 
 let loginWindow = null;
+let authGeneration = 0;
+const authWindows = new Set();
 const allowedAuthContents = new Map();
 const capturedPublishableKeys = new Map();
 
@@ -47,10 +49,12 @@ function createMmfWindow(options) {
     window.webContents.on("will-frame-navigate", check);
     window.webContents.on("will-redirect", check);
     window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    authWindows.add(window);
     const { webContents } = window;
     allowedAuthContents.set(webContents.id, webContents);
     webContents.on("did-start-navigation", () => capturedPublishableKeys.delete(webContents.id));
     window.once("closed", () => {
+        authWindows.delete(window);
         allowedAuthContents.delete(webContents.id);
         capturedPublishableKeys.delete(webContents.id);
     });
@@ -245,7 +249,11 @@ async function resolveMmfBrowseUrl(account = null, options = {}) {
 
 async function openMmfLoginWindow(account = null, options = {}) {
     ensurePublishableKeyCapture();
+    const generation = authGeneration;
     const target = await resolveMmfBrowseUrl(account, options);
+    if (generation !== authGeneration) {
+        return { ok: false, message: "The browser session changed. Try signing in again." };
+    }
 
     if (loginWindow && !loginWindow.isDestroyed()) {
         loginWindow.focus();
@@ -299,20 +307,40 @@ function closeMmfLoginWindow() {
 }
 
 async function clearMmfBrowserSession() {
-    const mmfSession = getMmfSession();
-
-    await mmfSession.clearStorageData();
-    await mmfSession.clearCache();
+    authGeneration++;
     capturedPublishableKeys.clear();
-    closeMmfLoginWindow();
+    for (const window of authWindows) {
+        if (!window.isDestroyed()) window.destroy();
+    }
+    loginWindow = null;
 
-    return { ok: true };
+    // Clear the old persistent partition too, but never use it for sign-in.
+    const clearPartition = async (partition) => {
+        try {
+            const browserSession = session.fromPartition(partition);
+            const [storage, cache] = await Promise.allSettled([
+                Promise.resolve().then(() => browserSession.clearStorageData()),
+                Promise.resolve().then(() => browserSession.clearCache())
+            ]);
+            return { storage: storage.status === "fulfilled", cache: cache.status === "fulfilled" };
+        } catch (_error) {
+            return { storage: false, cache: false };
+        }
+    };
+    const [browser, legacyBrowser] = await Promise.all([
+        clearPartition(MMF_PARTITION),
+        clearPartition("persist:mmf-auth")
+    ]);
+    return { browser, legacyBrowser, ok: browser.storage && browser.cache && legacyBrowser.storage && legacyBrowser.cache };
 }
 
 async function captureMmfSession() {
     ensurePublishableKeyCapture();
-
+    const generation = authGeneration;
     const mmfCookies = await getAllMmfCookies();
+    if (generation !== authGeneration) {
+        return { ok: false, message: "The browser session changed during capture." };
+    }
     const cookie = buildCookieHeader(mmfCookies);
     const cookieNames = mmfCookies.map((entry) => entry.name).sort();
 
@@ -354,6 +382,9 @@ async function captureMmfSession() {
     }
 
     const storage = await readLocalStorageWithFallback();
+    if (generation !== authGeneration) {
+        return { ok: false, message: "The browser session changed during capture." };
+    }
 
     return {
         ok: true,

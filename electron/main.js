@@ -2902,6 +2902,9 @@ handleDesktopIpc("desktop:show-alert-dialog", async (_event, payload) => {
 });
 
 handleDesktopIpc("desktop:open-mmf-login", async () => {
+    if (logoutInProgress) {
+        return { ok: false, message: "Wait for local session clearing to finish." };
+    }
     try {
         const saved = loadSettingsFromDisk();
         const hasSavedSession = Boolean(
@@ -2920,15 +2923,25 @@ handleDesktopIpc("desktop:open-mmf-login", async () => {
 });
 
 handleDesktopIpc("desktop:clear-mmf-browser-session", async () => {
+    if (activeRun || logoutInProgress) {
+        return { ok: false, message: "Stop any running workflow and wait for session clearing to finish.",
+            credentialStatus: currentCredentialStatus() };
+    }
+    logoutInProgress = true;
+    sessionRevision++;
     try {
-        const browser = await clearMmfBrowserSession();
         const local = desktopCredentials.clearSession();
-        return { ok: browser.ok && local.ok, credentialStatus: currentCredentialStatus() };
-    } catch (error) {
+        const browser = await clearMmfBrowserSession();
         return {
-            ok: false,
-            message: String(error.message || error)
+            ok: browser.ok && local.ok,
+            stores: { memory: true, protected: local.ok, browser: browser.browser, legacyBrowser: browser.legacyBrowser },
+            credentialStatus: currentCredentialStatus()
         };
+    } catch (_error) {
+        return { ok: false, message: "Some local session stores could not be cleared.",
+            credentialStatus: currentCredentialStatus() };
+    } finally {
+        logoutInProgress = false;
     }
 });
 

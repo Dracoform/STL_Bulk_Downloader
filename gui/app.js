@@ -4263,36 +4263,30 @@ document.getElementById("removeLegacyCredentialsBtn").addEventListener("click", 
 
 if (elements.clearSessionBtn) {
     elements.clearSessionBtn.addEventListener("click", async () => {
-        clearSessionFieldsInForm();
-        elements.testModeCheck.checked = true;
         try {
-            if (mmfDesktopApi && mmfDesktopApi.clearMmfBrowserSession) {
-                const result = await mmfDesktopApi.clearMmfBrowserSession();
-                applyCredentialStatus(result.credentialStatus);
-                if (!result.ok) {
-                    setStatus("Session clearing was incomplete. Try again.", "warn");
-                    refreshDashboard();
-                    return;
-                }
+            const result = await mmfDesktopApi.clearMmfBrowserSession();
+            applyCredentialStatus(result.credentialStatus);
+            if (result.stores?.memory) {
+                clearSessionFieldsInForm();
+                elements.testModeCheck.checked = true;
+                updateSessionStatusBadge({ valid: false, message: "cleared from this session" });
+            }
+            refreshDashboard();
+
+            if (!result.ok) {
+                const pending = [
+                    result.stores?.protected === false && "protected session",
+                    result.stores?.browser && (!result.stores.browser.cache || !result.stores.browser.storage) && "browser session",
+                    result.stores?.legacyBrowser && (!result.stores.legacyBrowser.cache || !result.stores.legacyBrowser.storage) && "legacy browser session"
+                ].filter(Boolean);
+                setStatus(result.message || `Session clearing was incomplete${pending.length ? ` (${pending.join(", ")})` : ""}. Try again.`, "warn");
+                return;
             }
 
-            if (mmfDesktopApi && mmfDesktopApi.saveSettings) {
-                await mmfDesktopApi.saveSettings({
-                    ...getSettingsSnapshot(),
-                    cookie: "",
-                    medusaJwt: "",
-                    medusaPublishableKey: "",
-                    mmfUsername: "",
-                    sessionCapturedAt: ""
-                });
-            }
+            setStatus("The active and remembered session and local browser data were cleared.", "neutral");
         } catch (_error) {
-            // Ignore persistence errors; form was still cleared.
+            setStatus("Session clearing could not be verified.", "warn");
         }
-
-        setStatus("MMF session cleared (including browser cookies).", "neutral");
-        updateSessionStatusBadge({ valid: false, message: "cleared manually" });
-        refreshDashboard();
     });
 }
 

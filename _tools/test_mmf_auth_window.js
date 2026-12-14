@@ -5,7 +5,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-function loadAuth({ capture, onLoad, cookies } = {}) {
+function loadAuth({ capture, onLoad, cookies, legacyCacheFailure = false } = {}) {
     const windows = [];
     const partitions = [];
     const browserSession = {
@@ -20,6 +20,8 @@ function loadAuth({ capture, onLoad, cookies } = {}) {
                 ];
             }
         },
+        async clearStorageData() {},
+        async clearCache() {},
         setPermissionCheckHandler(handler) { this.check = handler; },
         setPermissionRequestHandler(handler) { this.request = handler; }
     };
@@ -42,11 +44,18 @@ function loadAuth({ capture, onLoad, cookies } = {}) {
         isDestroyed() { return Boolean(this.closed); }
         focus() {}
         close() { this.closed = true; this.emit("closed"); }
+        destroy() { this.close(); }
     }
     const module = { exports: {} };
     const electron = {
         BrowserWindow: Window,
-        session: { fromPartition: (partition) => { partitions.push(partition); return browserSession; } }
+        session: { fromPartition: (partition) => {
+            partitions.push(partition);
+            if (partition === "persist:mmf-auth" && legacyCacheFailure) {
+                return { ...browserSession, async clearCache() { throw new Error("fixture cache failure"); } };
+            }
+            return browserSession;
+        } }
     };
     const filename = path.resolve(__dirname, "../electron/mmf-auth.js");
     const code = readFileSync(filename, "utf8");
@@ -148,4 +157,35 @@ test("reopening uses a verified account profile or falls back to the approved ho
         const fallback = await auth.openMmfLoginWindow(account);
         assert.equal(fallback.url, "https://www.myminifactory.com/");
     }
+});
+
+test("logout destroys auth windows and reports each current and legacy browser store", async () => {
+    const { auth, windows, partitions } = loadAuth({ legacyCacheFailure: true });
+    await auth.openMmfLoginWindow(null, { forceLogin: true });
+    const result = await auth.clearMmfBrowserSession();
+    assert.equal(windows[0].closed, true);
+    assert.ok(partitions.includes("persist:mmf-auth"));
+    assert.equal(result.ok, false);
+    assert.equal(result.browser.storage, true);
+    assert.equal(result.browser.cache, true);
+    assert.equal(result.legacyBrowser.storage, true);
+    assert.equal(result.legacyBrowser.cache, false);
+});
+
+test("logout invalidates a capture which was already evaluating the login page", async () => {
+    let finish;
+    let entered;
+    const inPage = new Promise((resolve) => { entered = resolve; });
+    const { auth } = loadAuth({ capture: () => {
+        entered();
+        return new Promise((resolve) => { finish = resolve; });
+    } });
+    await auth.openMmfLoginWindow(null, { forceLogin: true });
+    const running = auth.captureMmfSession();
+    await inPage;
+    await auth.clearMmfBrowserSession();
+    finish(JSON.stringify({ medusaJwt: "old-fixture" }));
+    const result = await running;
+    assert.equal(result.ok, false);
+    assert.equal(result.medusaJwt, undefined);
 });
