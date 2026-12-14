@@ -2,13 +2,21 @@
 // hidden, sandboxed, context-isolated window and verifies that
 // window.desktopApi was exposed and that the hardened auth window options are
 // what mmf-auth will create. Exits 0 on success after printing PRELOAD-OK.
-const { app, BrowserWindow, session } = require("electron");
+const { app, BrowserWindow, session, ipcMain } = require("electron");
 const path = require("node:path");
+const { normalizeNativePath } = require("../electron/native-path");
 
 const failures = [];
 
 app.whenReady().then(async () => {
     try {
+        // The production main process registers this handler; the smoke runs
+        // standalone, so it registers the identical implementation to exercise
+        // the full preload -> main IPC round-trip.
+        ipcMain.handle("desktop:normalize-native-path", (_event, payload) => {
+            return normalizeNativePath(typeof payload?.value === "string" ? payload.value : "");
+        });
+
         const window = new BrowserWindow({
             show: false,
             webPreferences: {
