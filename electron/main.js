@@ -1,5 +1,7 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage } = require("electron");
 const path = require("path");
+const { pathToFileURL } = require("node:url");
+const { createDesktopIpcRegistrar, protectDesktopNavigation } = require("./desktop-ipc");
 const fs = require("fs");
 const https = require("https");
 const { publicLookup } = require("./mmf-public-network");
@@ -2958,6 +2960,9 @@ function stopActiveRun() {
     };
 }
 
+const desktopPage = path.join(__dirname, "..", "gui", "index.html");
+const handleDesktopIpc = createDesktopIpcRegistrar(ipcMain, () => mainWindow, pathToFileURL(desktopPage).href);
+
 function createMainWindow() {
     mainWindow = new BrowserWindow({
         width: 1320,
@@ -2983,66 +2988,67 @@ function createMainWindow() {
         mainWindow = null;
     });
 
-    mainWindow.loadFile(path.join(__dirname, "..", "gui", "index.html"));
+    protectDesktopNavigation(mainWindow.webContents);
+    mainWindow.loadFile(desktopPage);
 }
 
-ipcMain.handle("desktop:check-dependencies", async () => {
+handleDesktopIpc("desktop:check-dependencies", async () => {
     return getDependencySummary();
 });
 
-ipcMain.handle("desktop:install-missing-dependencies", async () => {
+handleDesktopIpc("desktop:install-missing-dependencies", async () => {
     return installMissingDependencies();
 });
 
-ipcMain.handle("desktop:get-runtime-info", async (_event, payload) => {
+handleDesktopIpc("desktop:get-runtime-info", async (_event, payload) => {
     return getRuntimeInfo(payload);
 });
 
-ipcMain.handle("desktop:next-batch-folder", async (_event, payload) => {
+handleDesktopIpc("desktop:next-batch-folder", async (_event, payload) => {
     return getNextBatchFolder(payload);
 });
 
-ipcMain.handle("desktop:scan-downloaded-ids", async (_event, payload) => {
+handleDesktopIpc("desktop:scan-downloaded-ids", async (_event, payload) => {
     return scanDownloadedModelIds(payload);
 });
 
-ipcMain.handle("desktop:record-downloaded-ids", async (_event, payload) => {
+handleDesktopIpc("desktop:record-downloaded-ids", async (_event, payload) => {
     return recordDownloadedIds(payload);
 });
 
-ipcMain.handle("desktop:pick-directory", async (_event, payload) => {
+handleDesktopIpc("desktop:pick-directory", async (_event, payload) => {
     return pickDirectory(payload);
 });
 
-ipcMain.handle("desktop:open-path", async (_event, payload) => {
+handleDesktopIpc("desktop:open-path", async (_event, payload) => {
     return openPathInShell(payload);
 });
 
-ipcMain.handle("desktop:list-model-json-files", async (_event, payload) => {
+handleDesktopIpc("desktop:list-model-json-files", async (_event, payload) => {
     return listModelJsonFiles(payload);
 });
 
-ipcMain.handle("desktop:read-model-json-file", async (_event, payload) => {
+handleDesktopIpc("desktop:read-model-json-file", async (_event, payload) => {
     return readModelJsonFile(payload);
 });
 
-ipcMain.handle("desktop:get-category-taxonomy", async () => {
+handleDesktopIpc("desktop:get-category-taxonomy", async () => {
     return loadCategoryTaxonomy();
 });
 
-ipcMain.handle("desktop:load-settings", async () => {
+handleDesktopIpc("desktop:load-settings", async () => {
     return loadSettingsFromDisk();
 });
 
-ipcMain.handle("desktop:save-settings", async (_event, payload) => {
+handleDesktopIpc("desktop:save-settings", async (_event, payload) => {
     return saveSettingsToDisk(payload);
 });
 
-ipcMain.handle("desktop:resolve-own-model-ids", async (_event, payload) => {
+handleDesktopIpc("desktop:resolve-own-model-ids", async (_event, payload) => {
     return resolveOwnModelIds(payload);
 });
 
-ipcMain.handle("desktop:show-confirm-dialog", async (_event, payload) => {
+handleDesktopIpc("desktop:show-confirm-dialog", async (_event, payload) => {
     const message = typeof payload === "string" ? payload : (payload && payload.message) || "";
     const result = await dialog.showMessageBox(mainWindow, {
         type: "question",
@@ -3054,7 +3060,7 @@ ipcMain.handle("desktop:show-confirm-dialog", async (_event, payload) => {
     return result.response === 0;
 });
 
-ipcMain.handle("desktop:show-alert-dialog", async (_event, payload) => {
+handleDesktopIpc("desktop:show-alert-dialog", async (_event, payload) => {
     const message = typeof payload === "string" ? payload : (payload && payload.message) || "";
     await dialog.showMessageBox(mainWindow, {
         type: "info",
@@ -3063,7 +3069,7 @@ ipcMain.handle("desktop:show-alert-dialog", async (_event, payload) => {
     });
 });
 
-ipcMain.handle("desktop:open-mmf-login", async () => {
+handleDesktopIpc("desktop:open-mmf-login", async () => {
     try {
         const saved = loadSettingsFromDisk();
         const hasSavedSession = Boolean(
@@ -3081,7 +3087,7 @@ ipcMain.handle("desktop:open-mmf-login", async () => {
     }
 });
 
-ipcMain.handle("desktop:clear-mmf-browser-session", async () => {
+handleDesktopIpc("desktop:clear-mmf-browser-session", async () => {
     try {
         return await clearMmfBrowserSession();
     } catch (error) {
@@ -3092,7 +3098,7 @@ ipcMain.handle("desktop:clear-mmf-browser-session", async () => {
     }
 });
 
-ipcMain.handle("desktop:capture-mmf-session", async () => {
+handleDesktopIpc("desktop:capture-mmf-session", async () => {
     const captured = await captureMmfSession();
     if (captured && captured.ok) {
         saveSettingsToDisk({
@@ -3107,16 +3113,16 @@ ipcMain.handle("desktop:capture-mmf-session", async () => {
     return captured;
 });
 
-ipcMain.handle("desktop:validate-mmf-session", async () => {
+handleDesktopIpc("desktop:validate-mmf-session", async () => {
     return validateStoredMmfSession();
 });
 
-ipcMain.handle("desktop:close-mmf-login", async () => {
+handleDesktopIpc("desktop:close-mmf-login", async () => {
     closeMmfLoginWindow();
     return { ok: true };
 });
 
-ipcMain.handle("desktop:start-workflow-step", async (_event, payload) => {
+handleDesktopIpc("desktop:start-workflow-step", async (_event, payload) => {
     const stepKey = payload && typeof payload.stepKey === "string" ? payload.stepKey : "";
     const permissionCheck = await ensureWorkflowPermissions(stepKey, payload ? payload.config : null);
     if (!permissionCheck.ok) {
@@ -3138,7 +3144,7 @@ ipcMain.handle("desktop:start-workflow-step", async (_event, payload) => {
     return startProcessRun(plan);
 });
 
-ipcMain.handle("desktop:stop-workflow-step", async () => {
+handleDesktopIpc("desktop:stop-workflow-step", async () => {
     return stopActiveRun();
 });
 
