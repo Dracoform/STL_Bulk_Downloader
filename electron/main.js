@@ -28,7 +28,8 @@ const {
     openMmfLoginWindow,
     closeMmfLoginWindow,
     captureMmfSession,
-    clearMmfBrowserSession
+    clearMmfBrowserSession,
+    setMmfAuthVariants
 } = require("./mmf-auth");
 const { createSessionWork, waitForSessionDelay } = require("./session-work");
 const { resolveOwnCatalog, extractMmfCustomerProfile } = require("./mmf-catalog");
@@ -2382,6 +2383,11 @@ handleDesktopIpc("desktop:clear-mmf-browser-session", async () => {
     } finally {
         logoutInProgress = false;
     }
+});
+
+handleDesktopIpc("desktop:set-auth-variants", (_event, payload) => {
+    const result = setMmfAuthVariants(payload?.variants);
+    return { ok: true, ...result };
 });
 
 handleDesktopIpc("desktop:capture-mmf-session", async () => {

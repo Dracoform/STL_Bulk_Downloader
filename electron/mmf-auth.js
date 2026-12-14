@@ -2,21 +2,13 @@ const { BrowserWindow, session } = require("electron");
 const { scopedCookieHeader, SESSION_COOKIE_NAMES } = require("./mmf-request-policy");
 
 // ---------------------------------------------------------------------------
-// Controlled diagnostic variants (opt-in, one per run, for live testing only).
-// Each flag re-enables exactly ONE pre-2.0.14-hardening behavior so a live
-// session can identify which restriction breaks legitimate MMF auth. They are
-// off by default and do not weaken filesystem, download-integrity or
-// credential-storage controls.
-//   MMF_AUTH_DIAG_MAINWORLD_JWT=1      read the JWT in the page's main world
-//                                      (baseline mechanism) in addition to the
-//                                      isolated world
-//   MMF_AUTH_DIAG_GLOBAL_PK=1          capture the publishable key globally
-//                                      (no window binding, no main-frame-only
-//                                      check, no clearing on navigation)
-//   MMF_AUTH_DIAG_ALLOW_NAV=1          disable the strict single-origin
-//                                      navigation gate for auth windows
-//   MMF_AUTH_DIAG_PERSIST_PARTITION=1  use the baseline persistent partition
-//                                      instead of the ephemeral one
+// Diagnostic variants (opt-in). Each flag re-enables exactly ONE pre-2.0.14
+// hardening behavior so a live session can identify which restriction breaks
+// legitimate MMF auth. "baselineSequence" enables all of them together as a
+// controlled reference implementation of the original authentication sequence.
+// They are off by default and do not weaken filesystem, download-integrity or
+// credential-storage controls. Variants can also be selected at runtime from
+// the GUI (setMmfAuthVariants); the partition flag needs an app restart.
 // ---------------------------------------------------------------------------
 function diagFlag(name) {
     if (globalThis.__mmfAuthOverrides && globalThis.__mmfAuthOverrides[name] === true) {
@@ -25,14 +17,46 @@ function diagFlag(name) {
     return typeof process !== "undefined" && process.env?.[`MMF_AUTH_DIAG_${name.replace(/([A-Z])/g, "_$1").toUpperCase()}`] === "1";
 }
 
-const DIAG_VARIANTS = {
-    mainWorldJwt: diagFlag("mainWorldJwt"),
-    globalPk: diagFlag("globalPk"),
-    allowAnyNavigation: diagFlag("allowAnyNavigation"),
-    persistPartition: diagFlag("persistPartition")
-};
+const VARIANT_NAMES = ["mainWorldJwt", "globalPk", "allowAnyNavigation", "persistPartition", "baselineSequence"];
 
-const MMF_PARTITION = DIAG_VARIANTS.persistPartition ? "persist:mmf-auth" : "mmf-auth";
+const activeVariants = {};
+for (const name of VARIANT_NAMES) {
+    activeVariants[name] = diagFlag(name);
+}
+if (activeVariants.baselineSequence) {
+    activeVariants.mainWorldJwt = true;
+    activeVariants.globalPk = true;
+    activeVariants.allowAnyNavigation = true;
+    activeVariants.persistPartition = true;
+}
+
+const initialPartitionPersistent = activeVariants.persistPartition;
+const MMF_PARTITION = initialPartitionPersistent ? "persist:mmf-auth" : "mmf-auth";
+let partitionNeedsRestart = false;
+
+function variantOn(name) {
+    return Boolean(activeVariants[name]);
+}
+
+function setMmfAuthVariants(selection) {
+    const requested = typeof selection === "string" ? { [selection]: true } : (selection || {});
+    for (const name of VARIANT_NAMES) {
+        if (typeof requested[name] === "boolean") {
+            activeVariants[name] = requested[name];
+        }
+    }
+    if (activeVariants.baselineSequence) {
+        activeVariants.mainWorldJwt = true;
+        activeVariants.globalPk = true;
+        activeVariants.allowAnyNavigation = true;
+    }
+    if (activeVariants.persistPartition && !initialPartitionPersistent) {
+        partitionNeedsRestart = true;
+        recordAuthEvent("variant", "partition-needs-restart");
+    }
+    recordAuthEvent("variant", "set", "", { active: { ...activeVariants } });
+    return { variants: { ...activeVariants }, partitionNeedsRestart };
+}
 
 // Sanitized auth event log: origins and reason codes only. Never credentials,
 // query strings, signed URLs, or token values.
@@ -86,7 +110,7 @@ function recordAuthEvent(kind, reason, url, extra = {}) {
 
 function getMmfAuthDiagnostics() {
     return {
-        variants: { ...DIAG_VARIANTS },
+        variants: { ...activeVariants },
         log: authLog.slice()
     };
 }
@@ -143,7 +167,7 @@ function createMmfWindow(options) {
     const check = (event, legacyUrl, kind) => {
         const url = event.url ?? legacyUrl;
         const reason = navigationRejectReason(url);
-        if (DIAG_VARIANTS.allowAnyNavigation) {
+        if (variantOn("allowAnyNavigation")) {
             recordAuthEvent(kind, reason === "allowed" ? "allowed-gate-disabled" : "allowed-gate-disabled", url);
             return;
         }
@@ -166,7 +190,7 @@ function createMmfWindow(options) {
     webContents.on("did-start-navigation", (_event, _url, _inPlace, isMainFrame) => {
         if (isMainFrame === false) return;
         navigationRevisions.set(webContents, navigationRevisions.get(webContents) + 1);
-        if (DIAG_VARIANTS.globalPk) {
+        if (variantOn("globalPk")) {
             recordAuthEvent("api-key", "kept-across-navigation", webContents.getURL());
             return;
         }
@@ -198,7 +222,7 @@ function ensurePublishableKeyCapture() {
             const contents = allowedAuthContents.get(details.webContentsId);
             const key = Object.entries(headers).find(([name]) => name.toLowerCase() === "x-publishable-api-key")?.[1];
 
-            if (DIAG_VARIANTS.globalPk && typeof key === "string" && key) {
+            if (variantOn("globalPk") && typeof key === "string" && key) {
                 globalCapturedPublishableKey = key;
                 recordAuthEvent("api-key", "captured-global", details.url, { bound: false });
             } else if (!contents) {
@@ -257,7 +281,22 @@ function jwtReadScript() {
         if (location.protocol !== "https:" || location.origin !== ${JSON.stringify(MMF_ORIGIN)}) {
             return "null";
         }
-        return JSON.stringify({ medusaJwt: localStorage.getItem("medusa_auth_token") || "" });
+        let keyNames = [];
+        let sessionKeyNames = [];
+        let medusaKeyPresent = false;
+        try {
+            keyNames = Object.keys(localStorage).slice(0, 40);
+            sessionKeyNames = Object.keys(sessionStorage).slice(0, 20);
+            medusaKeyPresent = localStorage.getItem("medusa_auth_token") !== null;
+        } catch (_error) {
+            return JSON.stringify({ medusaJwt: "", censusError: "storage-unreadable" });
+        }
+        return JSON.stringify({
+            medusaJwt: localStorage.getItem("medusa_auth_token") || "",
+            medusaKeyPresent,
+            keyNames,
+            sessionKeyNames
+        });
     })()`;
 }
 
@@ -289,11 +328,24 @@ async function readLocalStorageSnapshot(webContents) {
         }
         const isolatedJwt = typeof parsed.medusaJwt === "string" ? parsed.medusaJwt.trim() : "";
         recordAuthEvent("jwt-read", isolatedJwt ? "isolated-world-present" : "isolated-world-empty", initialUrl);
+        if (parsed.censusError) {
+            recordAuthEvent("key-census", parsed.censusError, initialUrl);
+        } else {
+            // Names only, never values — this answers whether MMF still keeps
+            // its token under the expected localStorage key at all.
+            recordAuthEvent("key-census",
+                parsed.medusaKeyPresent ? "medusa-key-present" : "medusa-key-absent",
+                initialUrl,
+                {
+                    keyNames: Array.isArray(parsed.keyNames) ? parsed.keyNames : [],
+                    sessionKeyNames: Array.isArray(parsed.sessionKeyNames) ? parsed.sessionKeyNames : []
+                });
+        }
 
         // Diagnostic variant: also read through the page's main world (the
         // baseline mechanism) to isolate isolated-world storage visibility.
         let mainWorldJwt = "";
-        if (DIAG_VARIANTS.mainWorldJwt) {
+        if (variantOn("mainWorldJwt")) {
             try {
                 const mainRaw = await webContents.executeJavaScript(jwtReadScript(), true);
                 if (!isCurrent()) {
@@ -312,7 +364,7 @@ async function readLocalStorageSnapshot(webContents) {
             medusaJwt: isolatedJwt || mainWorldJwt,
             mainWorldJwt,
             publishableKey: capturedPublishableKeys.get(webContents.id)
-                || (DIAG_VARIANTS.globalPk ? globalCapturedPublishableKey : ""),
+                || (variantOn("globalPk") ? globalCapturedPublishableKey : ""),
             isCurrent
         };
     } catch (error) {
@@ -553,6 +605,17 @@ async function captureMmfSession() {
     const cookie = buildCookieHeader(mmfCookies);
     const cookieNames = mmfCookies.map((entry) => entry.name).sort();
 
+    // Cookie census across the whole partition (names only): shows whether
+    // MMF now keeps its auth state in cookies instead of localStorage.
+    try {
+        const allCookies = await getMmfSession().cookies.get({});
+        recordAuthEvent("cookie-census", "names", "", {
+            cookieNames: allCookies.map((entry) => entry.name).filter((name) => typeof name === "string").slice(0, 30).sort()
+        });
+    } catch (_error) {
+        recordAuthEvent("cookie-census", "unavailable", "");
+    }
+
     const hasPhpSessid = /(?:^|;\s*)PHPSESSID=/i.test(cookie);
     const hasCfClearance = /(?:^|;\s*)cf_clearance=/i.test(cookie);
 
@@ -656,6 +719,7 @@ module.exports = {
     probeMmfSessionCookies,
     getMmfSession,
     getMmfAuthDiagnostics,
+    setMmfAuthVariants,
     buildCookieHeader,
     getAllMmfCookies
 };

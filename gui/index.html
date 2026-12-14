@@ -62,6 +62,18 @@
                 </span>
             </div>
 
+            <div class="auth-variant-row">
+                <label for="authVariantSelect" class="hint">Authentication variant:</label>
+                <select id="authVariantSelect">
+                    <option value="hardened" selected>Hardened (default)</option>
+                    <option value="baselineSequence">Baseline sequence (2.0.14 reference)</option>
+                    <option value="mainWorldJwt">Baseline: main-world JWT read</option>
+                    <option value="globalPk">Baseline: global publishable-key capture</option>
+                    <option value="allowAnyNavigation">Baseline: no navigation gate</option>
+                    <option value="persistPartition">Baseline: persistent partition (restart)</option>
+                </select>
+            </div>
+
             <p id="authDiagnostics" class="hint auth-diagnostics" hidden aria-live="polite" style="white-space: pre-line;"></p>
 
             <div id="legacyCredentialOptions" hidden>

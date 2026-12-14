@@ -12,11 +12,21 @@ function loadAuth({ capture, onLoad, cookies, legacyCacheFailure = false, overri
         webRequest: { onBeforeSendHeaders(_filter, handler) { browserSession.observe = handler; } },
         cookies: {
             get: async (filter) => {
-                assert.equal(filter.url, "https://www.myminifactory.com/");
-                assert.equal(filter.secure, true);
-                return cookies ?? [
-                { name: "PHPSESSID", value: "fixture-php", domain: "www.myminifactory.com", path: "/", secure: true },
-                { name: "cf_clearance", value: "fixture-cf", domain: "www.myminifactory.com", path: "/", secure: true }
+                if (filter && filter.url) {
+                    assert.equal(filter.url, "https://www.myminifactory.com/");
+                    assert.equal(filter.secure, true);
+                    return cookies ?? [
+                        { name: "PHPSESSID", value: "fixture-php", domain: "www.myminifactory.com", path: "/", secure: true },
+                        { name: "cf_clearance", value: "fixture-cf", domain: "www.myminifactory.com", path: "/", secure: true }
+                    ];
+                }
+                // Census: the whole partition, names reported only.
+                return [
+                    ...(cookies ?? [
+                        { name: "PHPSESSID", value: "fixture-php", domain: "www.myminifactory.com", path: "/", secure: true },
+                        { name: "cf_clearance", value: "fixture-cf", domain: "www.myminifactory.com", path: "/", secure: true }
+                    ]),
+                    { name: "mmf-consent", value: "fixture-consent", domain: ".myminifactory.com", path: "/" }
                 ];
             }
         },
@@ -304,6 +314,79 @@ test("navigation gate variant records disabled decisions", async () => {
     const result = await auth.captureMmfSession();
     assert.ok(result.authLog.some((entry) => entry.reason === "allowed-gate-disabled"));
     assert.equal(result.diagnosticVariants.allowAnyNavigation, true);
+});
+
+test("storage and cookie censuses report key and cookie names without values", async () => {
+    const { auth } = loadAuth({
+        overrides: { jwtReadAttempts: 1 },
+        capture: () => JSON.stringify({
+            medusaJwt: "",
+            medusaKeyPresent: true,
+            keyNames: ["medusa_auth_token", "mmf-consent"],
+            sessionKeyNames: ["mmf-scroll"]
+        })
+    });
+    const result = await auth.captureMmfSession();
+    const census = result.authLog.filter((entry) => entry.kind === "key-census");
+    assert.equal(census.length, 1);
+    assert.equal(census[0].reason, "medusa-key-present");
+    assert.deepEqual(JSON.parse(JSON.stringify(census[0].keyNames)), ["medusa_auth_token", "mmf-consent"]);
+    assert.deepEqual(JSON.parse(JSON.stringify(census[0].sessionKeyNames)), ["mmf-scroll"]);
+    const cookieCensus = result.authLog.filter((entry) => entry.kind === "cookie-census");
+    assert.equal(cookieCensus.length, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(cookieCensus[0].cookieNames)), ["PHPSESSID", "cf_clearance", "mmf-consent"]);
+    // No cookie or storage VALUE may appear in the sanitized log.
+    assert.doesNotMatch(JSON.stringify(result.authLog), /fixture-php|fixture-cf|fixture-consent/);
+});
+
+test("variants can be switched at runtime without restarting", async () => {
+    const { auth, windows } = loadAuth({
+        overrides: { jwtReadAttempts: 1 },
+        capture: (wc, _code, session) => {
+            session.observe({
+                url: "https://api-shop-manager.myminifactory.com/store/customers/me",
+                webContentsId: wc.id,
+                requestHeaders: { "X-Publishable-Api-Key": "pk-fixture" }
+            }, () => {});
+            return JSON.stringify({ medusaJwt: "" });
+        },
+        mainWorldCapture: () => JSON.stringify({ medusaJwt: "runtime-main-jwt" })
+    });
+    const hardened = await auth.captureMmfSession();
+    assert.equal(hardened.ok, false);
+    assert.equal(hardened.failedStage, "jwt-empty");
+
+    const switched = auth.setMmfAuthVariants({ mainWorldJwt: true });
+    assert.equal(switched.variants.mainWorldJwt, true);
+    const result = await auth.captureMmfSession();
+    assert.equal(result.ok, true);
+    assert.equal(result.medusaJwt, "runtime-main-jwt");
+    assert.equal(result.diagnosticVariants.mainWorldJwt, true);
+    assert.ok(result.authLog.some((entry) => entry.reason === "isolated-world-empty"));
+    assert.ok(result.authLog.some((entry) => entry.reason === "main-world-present"));
+});
+
+test("baselineSequence variant enables every baseline behavior", async () => {
+    const { auth, windows, browserSession } = loadAuth({
+        overrides: { jwtReadAttempts: 1, baselineSequence: true },
+        capture: () => JSON.stringify({ medusaJwt: "" }),
+        mainWorldCapture: () => JSON.stringify({ medusaJwt: "baseline-fixture-jwt" })
+    });
+    await auth.openMmfLoginWindow("", { forceLogin: true });
+    browserSession.observe({
+        url: "https://api-shop-manager.myminifactory.com/store/customers/me",
+        webContentsId: 999,
+        requestHeaders: { "X-Publishable-Api-Key": "global-fixture" }
+    }, () => {});
+    let prevented = false;
+    windows[0].webContents.emit("will-navigate", { url: "https://example.invalid/", preventDefault: () => { prevented = true; } });
+    assert.equal(prevented, false);
+    const result = await auth.captureMmfSession();
+    assert.equal(result.ok, true);
+    assert.equal(result.medusaJwt, "baseline-fixture-jwt");
+    assert.equal(result.medusaPublishableKey, "global-fixture");
+    assert.equal(result.diagnosticVariants.baselineSequence, true);
+    assert.ok(result.authLog.some((entry) => entry.reason === "captured-global"));
 });
 
 test("reopening uses a verified account profile or falls back to the approved homepage", async () => {
