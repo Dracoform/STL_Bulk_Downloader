@@ -3,17 +3,17 @@
 # using real zip files on disk rather than mocks.
 set -o pipefail
 
-SCRIPT_DIR="$(cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)" || exit 1
-ROOT="$(mktemp -d)" || exit 1
+SCRIPT_DIR="$(cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)" || { echo "FAIL: cannot locate repository root" >&2; exit 1; }
+ROOT="$(mktemp -d)" || { echo "FAIL: mktemp -d" >&2; exit 1; }
 trap 'rm -rf -- "$ROOT"' EXIT
-source "$SCRIPT_DIR/mmf-archive-tools.sh" || exit 1
-resolve_step2_archive_tools >/dev/null || exit 1
-JQ_CMD="$(command -v jq)" || exit 1
-PYTHON="$(command -v python3 || command -v python)" || exit 1
+source "$SCRIPT_DIR/mmf-archive-tools.sh" || { echo "FAIL: source mmf-archive-tools.sh" >&2; exit 1; }
+resolve_step2_archive_tools >/dev/null || { echo "FAIL: resolve_step2_archive_tools (host=$(archive_system 2>&1), zip=$(resolve_bundled_zip_executable 2>&1), unzip=$(resolve_archive_tool unzip 2>&1))" >&2; exit 1; }
+JQ_CMD="$(command -v jq)" || { echo "FAIL: jq not on PATH" >&2; exit 1; }
+PYTHON="$(command -v python3 || command -v python)" || { echo "FAIL: python not on PATH" >&2; exit 1; }
 FUNCS="$ROOT/step2-functions.sh"
-awk '/^TEST_MODE=false$/ { emit=1 } /^# Step 2 entry point$/ { exit } emit { print }'     "$SCRIPT_DIR/mmf_download_stl_files_enhanced.sh" > "$FUNCS" || exit 1
-source "$FUNCS" || exit 1
-declare -F compress_non_json_assets >/dev/null || exit 1
+awk '/^TEST_MODE=false$/ { emit=1 } /^# Step 2 entry point$/ { exit } emit { print }'     "$SCRIPT_DIR/mmf_download_stl_files_enhanced.sh" > "$FUNCS" || { echo "FAIL: awk extraction of Step 2 functions" >&2; exit 1; }
+source "$FUNCS" || { echo "FAIL: source extracted Step 2 functions" >&2; exit 1; }
+declare -F compress_non_json_assets >/dev/null || { echo "FAIL: compress_non_json_assets not defined" >&2; exit 1; }
 PRESERVE_DECLARED_ZIPS=1
 MIN_FREE_SPACE_MB=0
 pass=0; fail=0
