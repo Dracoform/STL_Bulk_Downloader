@@ -1,29 +1,47 @@
 # Bulk Downloader 2.1.0-alpha.11 (Windows x64, development prerelease)
 
-**This is a diagnostic prerelease.** alpha.9 live testing showed
-`stage: jwt-empty` with cookies present, the page loaded, only
-`isolated-world-empty` entries, and **no api-key events at all** — timing is
-ruled out, and MMF issued no shop-manager requests in the tested flow. This
-build therefore makes the diagnosis directly observable:
+Authentication works live again (sign-in, catalog enumeration, model
+selection and metadata downloads verified 8/8 on Windows). This build fixes
+the two demonstrated live usability defects. No authentication behavior
+changed; the diagnostic tooling from alpha.8–alpha.10 is retained.
 
-1. **GUI variant selector** (Step 1) — no environment variables needed.
-   Select **Baseline sequence (2.0.14 reference)** to run the original
-   authentication sequence (main-world JWT read, global publishable-key
-   capture, no navigation gate) with all downstream credential containment
-   intact, or one of the single-change variants to isolate exactly one
-   restriction. The active variant is displayed with the diagnostics.
-2. **Storage and cookie censuses** on every capture: whether `localStorage`
-   still contains `medusa_auth_token` (`medusa-key-present` /
-   `medusa-key-absent`), the **names** of up to 40 localStorage + 20
-   sessionStorage keys, and the **names** of all cookies in the session
-   partition. Names only — never values. If the census reports
-   `medusa-key-absent`, MMF changed its authentication mechanism and the key
-   list shows where the state went.
+## Fixed: individual-file downloads rejected by the destination policy
 
-See `docs/AUTH_DIAGNOSTIC_VARIANTS.md` for the full event-log reference and
-interpretation guide. Environment variables still work for automated runs.
-All variants are off by default; the hardened policy remains the default
-path.
+The per-file route (`/download/<id>?downloadfile=…`) redirects to a signed
+asset URL on MyMiniFactory's own CDN whose path shape is not the documented
+`generated-zips` route (STL-039), so the destination policy rejected it
+(`unapproved-destination`, route=mmf-account, hop=1) and the download stayed
+explicitly incomplete.
+
+- Individual-file transfers (and workflow test transfers) now accept
+  `https://<subdomain>.myminifactory.com` asset destinations: MyMiniFactory's
+  own CDN family (dl4, dlcc, and siblings), any path.
+- Signed query strings are forwarded byte-exact — they are never modified.
+- Account cookies are **never** sent to these destinations; cookies only ever
+  go to the first-party account route, exactly as before.
+- Per-hop redirect validation, the redirect-hop limit, private-network (DNS)
+  protection and external→account redirect blocking are unchanged, and
+  destination validation is not disabled — blocked downloads remain
+  explicitly incomplete.
+- Blocked transfers now report the rejected destination's scheme, hostname
+  and port (e.g. `destination=scheme:https host:example.invalid port:443`)
+  without any query parameters, credentials or signed URLs.
+
+## Fixed: Windows workspace path handling
+
+- All path placeholders show ordinary native paths (e.g. `C:\Models`) — the
+  previous example displayed doubled backslashes, suggesting escaped paths.
+- Paths typed or pasted into the download folder field are normalized on
+  commit: doubled separators collapse, forward slashes are accepted, wrapping
+  quotes from pasted JSON are stripped. UNC (`\\NAS\share`) and
+  extended-length (`\\?\C:\…`, `\\?\UNC\server\share`) prefixes are preserved
+  verbatim. Escaping stays internal to JSON serialization and subprocess
+  handling.
+- The native folder picker remains the primary way to select a workspace.
+- The Step 3 panel shows whether the selected workspace is **authorized and
+  writable** before the pipeline starts, and the failure message now explains
+  that manually entering a directory does not authorize it — the picker does.
+- New Windows path regression suite (`_tools/test_native_path.js`).
 
 ## What changed since 2.1.0-alpha.7
 
@@ -57,8 +75,10 @@ path.
 
 ## Known limitations
 
-- Live MyMiniFactory authentication and downloads are **unverified** for this
-  build — that is the point of this prerelease.
+- Live MyMiniFactory **authentication** is verified on Windows (sign-in,
+  catalog enumeration, model selection, metadata downloads — 8/8, 2026-12-14).
+  Individual-file STL downloads and the whole-model path are the focus of
+  this build's live testing.
 - The installer and the executable are **unsigned**; Windows SmartScreen will
   warn on first run ("More info" → "Run anyway"). Code signing is not
   configured in this repository.
