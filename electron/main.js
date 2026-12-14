@@ -3,6 +3,7 @@ const path = require("path");
 const fs = require("fs");
 const https = require("https");
 const { publicLookup } = require("./mmf-public-network");
+const { buildWorkflowEnvironment } = require("./workflow-environment");
 const { spawn, spawnSync } = require("child_process");
 const {
     openMmfLoginWindow,
@@ -2477,10 +2478,7 @@ function startProcessRun(plan) {
     const runId = `run_${Date.now()}_${++runCounter}`;
     const child = spawn(plan.command, plan.args, {
         cwd: plan.cwd,
-        env: {
-            ...process.env,
-            ...plan.env
-        },
+        env: buildWorkflowEnvironment(plan.stepKey, process.env, plan.env),
         windowsHide: true,
         shell: false
     });
@@ -2595,10 +2593,6 @@ function buildStepPlan(stepKey, rawConfig) {
 
     const saved = loadSettingsFromDisk();
     const cookie = normalizeCookie(config.cookie || saved.cookie || "");
-    const medusaJwt = normalizeMedusaJwt(config.medusaJwt || saved.medusaJwt || "");
-    const medusaPublishableKey = normalizePublishableKey(
-        config.medusaPublishableKey || saved.medusaPublishableKey || ""
-    );
     const modelIdsText = normalizeModelIdsText(config.modelIdsText || saved.modelIdsText || "");
     const categorySelectionSource = config.categorySelection !== undefined
         ? config.categorySelection
@@ -2676,8 +2670,6 @@ function buildStepPlan(stepKey, rawConfig) {
             env: {
                 MMF_COOKIE: cookie,
                 MMF_HTTP_ELECTRON: toBashScriptPath(process.execPath),
-                ...(medusaJwt ? { MMF_MEDUSA_JWT: medusaJwt } : {}),
-                ...(medusaPublishableKey ? { MMF_PUBLISHABLE_KEY: medusaPublishableKey } : {}),
                 MMF_DOWNLOAD_ROOT: downloadsPath,
                 MMF_MODEL_IDS_PATH: modelIdsPath,
                 MMF_EMIT_PROGRESS: "1",
@@ -2749,8 +2741,6 @@ function buildStepPlan(stepKey, rawConfig) {
             env: {
                 MMF_COOKIE: cookie,
                 MMF_HTTP_ELECTRON: toBashScriptPath(process.execPath),
-                ...(medusaJwt ? { MMF_MEDUSA_JWT: medusaJwt } : {}),
-                ...(medusaPublishableKey ? { MMF_PUBLISHABLE_KEY: medusaPublishableKey } : {}),
                 MMF_CATEGORY_SELECTION_JSON: categorySelectionJson,
                 MMF_CATEGORY_SELECTION_TAG_NAMES_JSON: categorySelectionTagNamesJson,
                 MMF_NAMING_FORMAT: namingFormat,
