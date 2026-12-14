@@ -52,7 +52,7 @@
                 <span id="sessionStatus" class="session-status session-status-unknown" aria-live="polite">Not connected</span>
             </div>
 
-            <p class="hint">Sign in to MyMiniFactory, then capture the session so the app can download on your behalf.</p>
+            <p class="hint">Open MyMiniFactory, sign in, <strong>visit your profile page</strong>, then click Capture session.</p>
 
             <div class="button-row auth-actions">
                 <button id="openMmfLoginBtn" type="button" class="btn btn-primary">Open MyMiniFactory</button>
@@ -60,18 +60,6 @@
                 <span id="rememberSessionControl" hidden>
                     <button id="rememberSessionBtn" type="button" class="btn btn-secondary">Remember session</button>
                 </span>
-            </div>
-
-            <div class="auth-variant-row">
-                <label for="authVariantSelect" class="hint">Authentication variant:</label>
-                <select id="authVariantSelect">
-                    <option value="hardened" selected>Hardened (default)</option>
-                    <option value="baselineSequence">Baseline sequence (2.0.14 reference)</option>
-                    <option value="mainWorldJwt">Baseline: main-world JWT read</option>
-                    <option value="globalPk">Baseline: global publishable-key capture</option>
-                    <option value="allowAnyNavigation">Baseline: no navigation gate</option>
-                    <option value="persistPartition">Baseline: persistent partition (restart)</option>
-                </select>
             </div>
 
             <p id="authDiagnostics" class="hint auth-diagnostics" hidden aria-live="polite" style="white-space: pre-line;"></p>

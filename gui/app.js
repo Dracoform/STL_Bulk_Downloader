@@ -24,7 +24,6 @@ const elements = {
     openMmfLoginBtn: document.getElementById("openMmfLoginBtn"),
     captureMmfSessionBtn: document.getElementById("captureMmfSessionBtn"),
     authDiagnostics: document.getElementById("authDiagnostics"),
-    authVariantSelect: document.getElementById("authVariantSelect"),
     workspaceStatus: document.getElementById("workspaceStatus"),
     checkSessionBtn: document.getElementById("checkSessionBtn"),
     sessionStatus: document.getElementById("sessionStatus"),
@@ -2631,51 +2630,6 @@ async function openMmfLoginFromUi() {
     }
 }
 
-const AUTH_VARIANT_LABELS = {
-    hardened: "Hardened (default)",
-    baselineSequence: "Baseline sequence (2.0.14 reference)",
-    mainWorldJwt: "Baseline: main-world JWT read",
-    globalPk: "Baseline: global publishable-key capture",
-    allowAnyNavigation: "Baseline: no navigation gate",
-    persistPartition: "Baseline: persistent partition"
-};
-
-let activeAuthVariant = "hardened";
-let currentActiveVariants = null;
-
-function describeActiveVariant(variants) {
-    if (!variants) {
-        return AUTH_VARIANT_LABELS[activeAuthVariant];
-    }
-    if (variants.baselineSequence) {
-        return AUTH_VARIANT_LABELS.baselineSequence;
-    }
-    const enabled = Object.entries(variants)
-        .filter(([name, enabled]) => enabled && name !== "baselineSequence")
-        .map(([name]) => AUTH_VARIANT_LABELS[name] || name);
-    return enabled.length > 0 ? enabled.join(" + ") : AUTH_VARIANT_LABELS.hardened;
-}
-
-function setAuthVariantFromUi() {
-    const value = elements.authVariantSelect ? elements.authVariantSelect.value : "hardened";
-    const variants = value === "hardened" ? {} : { [value]: true };
-    if (!mmfDesktopApi || !mmfDesktopApi.setAuthVariants) {
-        setStatus("Variant selection requires desktop mode.", "warn");
-        return;
-    }
-    mmfDesktopApi.setAuthVariants({ variants }).then((result) => {
-        activeAuthVariant = value;
-        currentActiveVariants = result?.variants || {};
-        if (result?.partitionNeedsRestart) {
-            setStatus("Persistent-partition variant takes effect after the app restarts.", "warn");
-        } else {
-            setStatus(`Authentication variant active: ${describeActiveVariant(currentActiveVariants)}`, "neutral");
-        }
-    }).catch((err) => {
-        setStatus(`Failed to set authentication variant: ${String(err?.message || err)}`, "bad");
-    });
-}
-
 function formatAuthDiagnostics(session) {
     const diagnostics = session?.diagnostics || {};
     const parts = [];
@@ -2703,15 +2657,6 @@ function showAuthDiagnostics(session) {
     }
 
     const lines = [`Authentication diagnostics — ${formatAuthDiagnostics(session)}`];
-    const variants = session.diagnosticVariants || currentActiveVariants;
-    if (variants && Object.values(variants).some(Boolean)) {
-        lines.push(`Active variant: ${describeActiveVariant(variants)}`);
-        if (variants.persistPartition && session.partitionNeedsRestart) {
-            lines.push("Note: the persistent-partition selection needs an app restart to take effect.");
-        }
-    } else {
-        lines.push("Active variant: Hardened (default)");
-    }
     if (Array.isArray(session.authLog) && session.authLog.length > 0) {
         for (const entry of session.authLog.slice(-10)) {
             let line = `${entry.kind}: ${entry.reason}`;
@@ -4450,9 +4395,6 @@ if (elements.openMmfLoginBtn) {
 
 if (elements.captureMmfSessionBtn) {
     elements.captureMmfSessionBtn.addEventListener("click", captureMmfSessionFromUi);
-    if (elements.authVariantSelect) {
-        elements.authVariantSelect.addEventListener("change", setAuthVariantFromUi);
-    }
 }
 
 if (elements.clearCatalogBtn) {

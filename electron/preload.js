@@ -22,7 +22,6 @@ contextBridge.exposeInMainWorld("desktopApi", {
     showAlertDialog: (payload) => ipcRenderer.invoke("desktop:show-alert-dialog", payload),
     openMmfLogin: () => ipcRenderer.invoke("desktop:open-mmf-login"),
     captureMmfSession: () => ipcRenderer.invoke("desktop:capture-mmf-session"),
-    setAuthVariants: (payload) => ipcRenderer.invoke("desktop:set-auth-variants", payload),
     checkWorkspace: (payload) => ipcRenderer.invoke("desktop:check-workspace", payload),
     normalizeNativePath: (value) => normalizeNativePath(value, { platform: process.platform }),
     validateMmfSession: (payload) => ipcRenderer.invoke("desktop:validate-mmf-session", payload),

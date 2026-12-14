@@ -29,8 +29,7 @@ const {
     openMmfLoginWindow,
     closeMmfLoginWindow,
     captureMmfSession,
-    clearMmfBrowserSession,
-    setMmfAuthVariants
+    clearMmfBrowserSession
 } = require("./mmf-auth");
 const { createSessionWork, waitForSessionDelay } = require("./session-work");
 const { resolveOwnCatalog, extractMmfCustomerProfile } = require("./mmf-catalog");
@@ -2429,11 +2428,6 @@ handleDesktopIpc("desktop:clear-mmf-browser-session", async () => {
     }
 });
 
-handleDesktopIpc("desktop:set-auth-variants", (_event, payload) => {
-    const result = setMmfAuthVariants(payload?.variants);
-    return { ok: true, ...result };
-});
-
 handleDesktopIpc("desktop:capture-mmf-session", async () => {
     if (activeRun || logoutInProgress) {
         return { ok: false, message: "Finish the current workflow before replacing the session." };
@@ -2460,8 +2454,7 @@ handleDesktopIpc("desktop:capture-mmf-session", async () => {
         message: captured?.message || "Session capture failed.",
         failedStage: captured?.failedStage || "unknown",
         diagnostics: captured?.diagnostics || {},
-        authLog: captured?.authLog || [],
-        diagnosticVariants: captured?.diagnosticVariants || {}
+        authLog: captured?.authLog || []
     };
 });
 
