@@ -1,5 +1,67 @@
 # Changelog
 
+## [2.1.0] — 2026-12-14
+
+A security and architecture release: the desktop app's session, credential and
+filesystem handling was reworked behind explicit boundaries, the Electron
+runtime was brought to a supported stable release, and the macOS download
+workflow now verifies original archive bytes before use.
+
+### Added
+
+- **Verified originals workflow.** Downloaded originals can be published with
+  immutable backup receipts (`electron/mmf-originals.js`); the macOS download
+  workflow can then run from verified originals instead of re-fetching, and
+  concurrent publication attempts with conflicting bytes are rejected rather
+  than silently overwritten.
+- **Session-only credential mode.** Manual model-ID downloads no longer
+  require a full catalog/account login; an explicitly session-only store
+  leaves existing protected and legacy records untouched.
+- **Native macOS Step 2.** The macOS workflow uses the system archive tools
+  (`/usr/bin/unzip`) for full ZIP integrity testing.
+- **Desktop credential store** (`electron/desktop-credential-store.js`) with
+  explicit-consent legacy migration, protected-storage verification and
+  fail-closed behavior when encryption is unavailable.
+- **Folder grants** (`electron/folder-grants.js`): desktop filesystem
+  operations require an explicit native folder grant.
+
+### Security
+
+- Fail-closed request routing for all MMF traffic (`mmf-request-policy.js`);
+  signed-URL and account traffic are separated, and retained metadata is
+  sanitized.
+- MMF browsing is sandboxed and session capture is bound to its origin and to
+  the designated credentials only; sessions and account scope live in the
+  desktop main process.
+- Desktop IPC is restricted to the trusted window and frame; workflow
+  credentials are passed via private stdin and workflow workers run with a
+  limited environment.
+- Credentials and signed URLs are redacted before diagnostics are forwarded;
+  cleared credentials stay revoked even if removal fails.
+- Stale session work and history updates are cancelled when the session or
+  account identity changes; session classification no longer guesses expiry
+  from workflow logs.
+- Legacy session migration is gated on explicit consent.
+
+### Changed
+
+- **Electron pinned to 45.7.0** (was ^33.2.1); the macOS build workflow now
+  uses Node 22.
+- `electron/main.js` was decomposed into focused modules (`mmf-download.js`,
+  `mmf-http`/`mmf-json-transport`, `originals-zip`, `session-check`,
+  `workflow-diagnostics`, and others), and the shell workflow scripts were
+  split into `mmf-http.sh` and `mmf-archive-tools.sh`.
+- Catalog loading keeps the prior catalog when preview pagination returns
+  incomplete data instead of dropping it.
+
+### Known limitations
+
+- The smoke checks that require a real MyMiniFactory account and a macOS
+  machine were not re-run for this release; the offline test suites in
+  `_tools/` cover storage, process and transport boundaries.
+- `_tools/test_batch_folder.js` asserts Windows-style paths and fails when run
+  on Linux; this is pre-existing on `main` and unchanged by this release.
+
 ## [2.0.14] — 2026-10-02
 
 ### Fixed
