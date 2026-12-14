@@ -10,6 +10,7 @@ const { scrubMetadata } = require("./mmf-metadata");
 const { createMmfJsonTransport } = require("./mmf-json-transport");
 const { createWorkflowLogFilter } = require("./workflow-diagnostics");
 const { createFolderGrants } = require("./folder-grants");
+const { normalizeNativePath } = require("./native-path");
 const { createDownloadHistory } = require("./download-history");
 const { ORIGINALS_DIRECTORY, MODEL_ID } = require("./mmf-originals");
 const { createOriginalsOutcomes } = require("./originals-outcomes");
@@ -1092,7 +1093,46 @@ function ensureWorkflowPermissions(stepKey, rawConfig) {
         }
         return { ok: true };
     } catch (_error) {
-        return { ok: false, message: "The workspace is unavailable or unapproved. Use the native folder picker to choose a writable, link-free folder." };
+        return {
+            ok: false,
+            message: "The workspace could not be used: the folder is not authorized for this app run, does not exist, is not writable, or is not a regular local folder. Manually typing a path does not authorize it — use Browse (the native folder picker) to select the download folder; the picker is what grants access. The pipeline stays incomplete until the workspace is authorized and writable."
+        };
+    }
+}
+
+function checkWorkspaceAuthorization(rawPath) {
+    const requested = normalizeNativePath(typeof rawPath === "string" ? rawPath : "");
+    if (!requested) {
+        return { ok: false, authorized: false, writable: false, message: "No workspace selected. Use Browse (the native folder picker) to select and authorize a download folder." };
+    }
+    try {
+        const { path: root } = folderGrants.requirePath(requested);
+        folderGrants.inspectTree(root, false);
+        fs.accessSync(root, fs.constants.W_OK);
+        return { ok: true, authorized: true, writable: true, path: root };
+    } catch (_error) {
+        let exists = false;
+        let writable = false;
+        try {
+            exists = fs.statSync(requested).isDirectory();
+            if (exists) {
+                fs.accessSync(requested, fs.constants.W_OK);
+                writable = true;
+            }
+        } catch (_ignored) {
+            // Report only the authorization state.
+        }
+        return {
+            ok: false,
+            authorized: false,
+            writable,
+            exists,
+            message: exists
+                ? (writable
+                    ? "The folder exists and is writable but is not authorized for this app run. Manually entering a path does not authorize it — use Browse (the native folder picker)."
+                    : "The folder exists but is not writable. Pick a folder you can write to with the native folder picker.")
+                : "The folder does not exist. Use Browse (the native folder picker) to select the download folder — manually typing a path does not authorize it."
+        };
     }
 }
 
@@ -2217,6 +2257,10 @@ handleDesktopIpc("desktop:record-downloaded-ids", async (_event, payload) => {
 
 handleDesktopIpc("desktop:pick-directory", async (_event, payload) => {
     return pickDirectory(payload);
+});
+
+handleDesktopIpc("desktop:check-workspace", async (_event, payload) => {
+    return checkWorkspaceAuthorization(payload?.path);
 });
 
 handleDesktopIpc("desktop:open-path", async (_event, payload) => {

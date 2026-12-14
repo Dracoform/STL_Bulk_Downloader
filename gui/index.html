@@ -248,12 +248,13 @@
 
             <label for="downloadRootInput">Save to</label>
             <div class="path-picker">
-                <input id="downloadRootInput" type="text" placeholder="C:\\Users\\YourName\\Desktop\\models_downloads">
+                <input id="downloadRootInput" type="text" placeholder="C:\Users\YourName\Videos\models_downloads">
                 <button id="browseDownloadRootBtn" type="button" class="btn btn-secondary btn-inline">Browse...</button>
                 <button id="authorizeBatchParentBtn" type="button" class="btn btn-secondary btn-inline">Authorize batch parent</button>
                 <button id="openDownloadRootBtn" type="button" class="btn btn-secondary btn-inline">Open folder</button>
             </div>
             <p class="hint">Select a download folder with the folder picker to authorize it for this app run.</p>
+            <p id="workspaceStatus" class="hint" aria-live="polite" hidden></p>
             <p id="originalsBackupHint" class="hint hidden">macOS keeps original files and verification receipts in MMF Originals. Choose a dedicated folder for the backup.</p>
 
             <details class="advanced-panel">

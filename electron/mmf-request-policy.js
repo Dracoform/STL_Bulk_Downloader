@@ -83,17 +83,58 @@ const MMF_ORIGIN = "https://www.myminifactory.com";
 const IMAGE_ORIGIN = "https://dl4.myminifactory.com";
 const ZIP_ORIGIN = "https://dlcc.myminifactory.com";
 
+function destinationSummary(url) {
+    try {
+        return {
+            scheme: url.protocol.replace(":", ""),
+            hostname: url.hostname,
+            port: url.port || (url.protocol === "https:" ? "443" : "80")
+        };
+    } catch (_error) {
+        return null;
+    }
+}
+
+function safeUrl(rawUrl) {
+    try {
+        return new URL(rawUrl);
+    } catch (_error) {
+        return null;
+    }
+}
+
+function blockedDestination(rawUrl) {
+    const error = destinationBlocked();
+    const parsed = rawUrl instanceof URL ? rawUrl : safeUrl(rawUrl);
+    error.destinationSummary = parsed ? destinationSummary(parsed) : null;
+    return error;
+}
+
+// Individual-file transfers (STL-039) redirect from the account route to a
+// signed asset URL on MyMiniFactory's own CDN family. The exact subdomain and
+// path shape for per-file assets is not a documented constant (unlike the
+// generated-zips route), so any MMF-controlled HTTPS subdomain is accepted as
+// a public, cookie-free destination. Signed query strings are preserved
+// verbatim; account cookies are never sent to these routes and private
+// addresses are still rejected by the transport lookup.
+function isMmfAssetHost(url) {
+    return url.protocol === "https:"
+        && !url.username && !url.password
+        && url.hostname !== "www.myminifactory.com"
+        && (url.hostname === "myminifactory.com" || url.hostname.endsWith(".myminifactory.com"));
+}
+
 function classifyDownload(purpose, rawUrl) {
     // Match the exact authority before URL parsing so parser normalization cannot
     // expand the allowlist. Keep the original request target for signed assets.
     const match = /^https:\/\/([^/?#]+)(\/[^?#]*)(\?[^#]*)?$/.exec(rawUrl);
     const invalid = /[^\x21-\x7e]|[\\<>"{}|`^]/;
     if (!match || invalid.test(rawUrl)) {
-        throw destinationBlocked();
+        throw blockedDestination(rawUrl);
     }
     const url = new URL(rawUrl);
     if (url.pathname !== match[2] || url.origin !== `https://${match[1]}`) {
-        throw destinationBlocked();
+        throw blockedDestination(url);
     }
     const result = { url, target: match[2] + (match[3] || ""), cookie: false };
     if (url.origin === MMF_ORIGIN) {
@@ -112,7 +153,10 @@ function classifyDownload(purpose, rawUrl) {
         && url.pathname.includes("/generated-zips/") && url.searchParams.get("exp") && url.searchParams.get("sig")) {
         return { ...result, label: "signed-archive" };
     }
-    throw destinationBlocked();
+    if (["file", "test"].includes(purpose) && isMmfAssetHost(url)) {
+        return { ...result, label: "mmf-asset-cdn" };
+    }
+    throw blockedDestination(url);
 }
 
-module.exports = { CUSTOMER_PROFILE_URL, OBJECT_PREVIEWS_URL, requestMmfJson, classifyDownload, scopedCookieHeader, SESSION_COOKIE_NAMES };
+module.exports = { CUSTOMER_PROFILE_URL, OBJECT_PREVIEWS_URL, requestMmfJson, classifyDownload, scopedCookieHeader, SESSION_COOKIE_NAMES, destinationSummary };

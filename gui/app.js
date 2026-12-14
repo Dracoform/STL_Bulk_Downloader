@@ -25,6 +25,7 @@ const elements = {
     captureMmfSessionBtn: document.getElementById("captureMmfSessionBtn"),
     authDiagnostics: document.getElementById("authDiagnostics"),
     authVariantSelect: document.getElementById("authVariantSelect"),
+    workspaceStatus: document.getElementById("workspaceStatus"),
     checkSessionBtn: document.getElementById("checkSessionBtn"),
     sessionStatus: document.getElementById("sessionStatus"),
     creatorFilterGroup: document.getElementById("creatorFilterGroup"),
@@ -3174,6 +3175,39 @@ async function refreshModelJsonList() {
     }
 }
 
+function normalizeWorkspacePath(value) {
+    if (mmfDesktopApi && typeof mmfDesktopApi.normalizeNativePath === "function") {
+        try {
+            return mmfDesktopApi.normalizeNativePath(value) || "";
+        } catch (_error) {
+            return typeof value === "string" ? value.trim() : "";
+        }
+    }
+    return typeof value === "string" ? value.trim() : "";
+}
+
+async function refreshWorkspaceStatus() {
+    const element = elements.workspaceStatus;
+    if (!element || !mmfDesktopApi || typeof mmfDesktopApi.checkWorkspace !== "function") {
+        return;
+    }
+    const workspace = getActiveDownloadsPath();
+    if (!workspace) {
+        element.hidden = true;
+        element.textContent = "";
+        return;
+    }
+    try {
+        const result = await mmfDesktopApi.checkWorkspace({ path: workspace });
+        element.hidden = false;
+        element.textContent = result?.ok
+            ? `Workspace ready: authorized and writable (${result.path || workspace})`
+            : `Workspace NOT ready: ${result?.message || "not authorized — use Browse (the native folder picker)"}`;
+    } catch (_error) {
+        element.hidden = true;
+    }
+}
+
 function updatePathHelperHint() {
     if (!elements.pathHelperHint) {
         return;
@@ -4599,6 +4633,7 @@ if (elements.browseDownloadRootBtn) {
         if (!selected) {
             return;
         }
+        refreshWorkspaceStatus();
 
         lastStableDownloadRoot = selected.trim();
         rememberDownloadRoot(lastStableDownloadRoot, { save: false });
@@ -4821,12 +4856,19 @@ if (elements.downloadRootInput) {
             return;
         }
 
+        const normalized = normalizeWorkspacePath(elements.downloadRootInput.value);
+        if (normalized && normalized !== elements.downloadRootInput.value.trim()) {
+            elements.downloadRootInput.value = normalized;
+            scheduleSettingsSave();
+        }
+
         lastStableDownloadRoot = elements.downloadRootInput.value.trim();
         if (lastStableDownloadRoot) {
             rememberDownloadRoot(lastStableDownloadRoot, { save: false });
         }
 
         updatePathHelperHint();
+        refreshWorkspaceStatus();
         scheduleSettingsSave();
         await loadRuntimeInfo();
         await refreshModelJsonList();

@@ -38,9 +38,15 @@ function makeRequest(route, { cookie, accept, signal }) {
     });
 }
 
-function policyError(reason, route, hop) {
-    const error = new Error(`${reason} (route=${route}, hop=${hop})`);
+function policyError(reason, route, hop, destinationSummary = null) {
+    let message = `${reason} (route=${route}, hop=${hop}`;
+    if (destinationSummary) {
+        message += `, destination=scheme:${destinationSummary.scheme} host:${destinationSummary.hostname} port:${destinationSummary.port}`;
+    }
+    message += ")";
+    const error = new Error(message);
     error.code = "MMF_DESTINATION_BLOCKED";
+    error.destinationSummary = destinationSummary;
     return error;
 }
 
@@ -116,8 +122,8 @@ async function download({ purpose, url, output, accept, cookie, asset, signal },
         let route;
         try {
             route = classifyDownload(purpose, url);
-        } catch (_error) {
-            throw policyError("unapproved-destination", source, hop);
+        } catch (error) {
+            throw policyError("unapproved-destination", source, hop, error.destinationSummary || null);
         }
         if (visitedExternal && route.cookie) {
             throw policyError("external-to-account-redirect", source, hop);

@@ -73,6 +73,50 @@ test("metadata, file, workflow test and public preview requests use their design
     }
 });
 
+test("individual-file redirects to MMF asset hosts are allowed without cookies", async (t) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "mmf-fixture-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const output = path.join(dir, "bytes");
+    const calls = [];
+    // STL-039: the per-file account route redirects to a signed asset URL on a
+    // MyMiniFactory CDN subdomain whose path shape is not the documented
+    // generated-zips route. It must be followed, cookie-free, byte-exact.
+    const assetHost = "https://dlcc.myminifactory.com/object-files/123/example.stl?exp=1&sig=signed-value";
+    const result = await download({ purpose: "file", url: individual, cookie, output, accept: "application/octet-stream" },
+        dispatch([
+            { status: 302, location: assetHost },
+            { status: 200 }
+        ], calls));
+    assert.equal(result.status, 200);
+    assert.deepEqual(calls.map((call) => [call.host, call.cookie]), [
+        ["www.myminifactory.com", cookie],
+        ["dlcc.myminifactory.com", undefined]
+    ]);
+    assert.equal(calls[1].target, "/object-files/123/example.stl?exp=1&sig=signed-value");
+    assert.equal(await readFile(output, "utf8"), "fixture-bytes");
+});
+
+test("blocked transfers report the destination scheme, host and port only", async () => {
+    const calls = [];
+    await assert.rejects(download({ purpose: "file", url: individual, cookie },
+        dispatch([{ status: 302, location: "https://example-storage.invalid/bucket/file.stl?sig=SECRET" }], calls)),
+    (error) => {
+        assert.equal(error.code, "MMF_DESTINATION_BLOCKED");
+        assert.match(error.message, /route=mmf-account, hop=1/);
+        assert.match(error.message, /destination=scheme:https host:example-storage\.invalid port:443/);
+        assert.doesNotMatch(error.message, /sig=|SECRET|bucket|:\/\/|\?/);
+        return true;
+    });
+    assert.equal(calls.length, 1);
+
+    await assert.rejects(download({ purpose: "file", url: individual, cookie },
+        dispatch([{ status: 302, location: "https://example-storage.invalid:8443/file.stl?sig=SECRET" }], calls)),
+    (error) => {
+        assert.match(error.message, /port:8443/);
+        return true;
+    });
+});
+
 test("unapproved and malformed redirects never reach the next request or leak the target", async () => {
     for (const location of [
         "https://example.invalid/?sig=hidden",
