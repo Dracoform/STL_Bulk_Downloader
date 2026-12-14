@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const test = require("node:test");
-const { createDesktopCredentialStore, writePrivateRecord } = require("../electron/desktop-credential-store");
+const { createDesktopCredentialStore, writePrivateRecord, credentialScope, scopePreferences } = require("../electron/desktop-credential-store");
 
 const fixture = { cookie: "PHPSESSID=fixture; cf_clearance=fixture", medusaJwt: "fixture-bearer", medusaPublishableKey: "fixture-key" };
 const empty = { cookie: "", medusaJwt: "", medusaPublishableKey: "" };
@@ -152,4 +152,26 @@ test("locked ciphertext survives preference writes and explicit removal affects 
     assert.deepEqual(restarted.removeLegacy(true), { ok: true });
     assert.equal(fs.readFileSync(f.protectedFile, "utf8"), before);
     assert.equal(restarted.status().legacy, "none");
+});
+
+test("an account replacement swaps the full in-memory credential set and isolates catalog preferences", (t) => {
+    const f = setup(t);
+    const store = f.make();
+    store.setSession(fixture);
+    const a = credentialScope(store.getSession());
+    const preferences = { catalogScope: a, modelIdsText: "123", modelIdCatalog: [{ id: "123" }],
+        batchProgress: { completedIds: ["123"] }, mmfAccountId: "123", mmfUsername: "fixture-a", downloadRoot: "/local" };
+    const defaults = { modelIdsText: "", modelIdCatalog: [], batchProgress: { completedIds: [] }, mmfAccountId: "", mmfUsername: "" };
+    assert.deepEqual(scopePreferences(preferences, defaults, a).modelIdCatalog, [{ id: "123" }]);
+    store.setSession({ cookie: "PHPSESSID=fixture-b; cf_clearance=fixture-new" });
+    assert.equal(store.getSession().medusaJwt, "");
+    assert.equal(store.getSession().medusaPublishableKey, "");
+    const b = credentialScope(store.getSession());
+    assert.notEqual(a, b);
+    const isolated = scopePreferences(preferences, defaults, b);
+    assert.deepEqual(isolated.modelIdCatalog, []);
+    assert.deepEqual(isolated.batchProgress.completedIds, []);
+    assert.equal(isolated.mmfUsername, "");
+    assert.equal(isolated.downloadRoot, "/local");
+    assert.equal(isolated.catalogScope, undefined);
 });

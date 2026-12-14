@@ -599,6 +599,7 @@ async function resolveOwnCatalog({
     medusaPublishableKey,
     catalogLoadMode,
     creatorIdFilter,
+    expectedMmfId,
     rateLimits,
     onProgress
 }) {
@@ -642,6 +643,10 @@ async function resolveOwnCatalog({
             ok: false,
             message: "Could not read customer.metadata.mmf_id from /store/customers/me response."
         };
+    }
+
+    if (expectedMmfId && profile.mmfId !== expectedMmfId) {
+        return { ok: false, message: "The verified account changed. Capture a fresh session before continuing." };
     }
 
     await sleep(rateLimits.medusaApiDelayMs || 2000);

@@ -122,3 +122,19 @@ test("manual and migrated cookie headers drop unrelated values and ambiguous ses
     assert.equal(scopedCookieHeader("PHPSESSID=fixture-a; PHPSESSID=fixture-b; cf_clearance=fixture-b"), "");
     assert.equal(scopedCookieHeader("PHPSESSID=fixture-a"), "");
 });
+
+test("a changed verified account stops discovery before fetching a preview page", async () => {
+    let calls = 0;
+    const result = await resolveOwnCatalog({
+        requestJson: async () => {
+            calls++;
+            return { statusCode: 200, json: { customer: { metadata: { mmf_id: "99" } } } };
+        },
+        sleep: async () => {},
+        expectedMmfId: "42",
+        rateLimits: {}
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.message, /verified account changed/);
+    assert.equal(calls, 1);
+});

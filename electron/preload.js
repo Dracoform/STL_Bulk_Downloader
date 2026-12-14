@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld("desktopApi", {
     getCategoryTaxonomy: () => ipcRenderer.invoke("desktop:get-category-taxonomy"),
     loadSettings: () => ipcRenderer.invoke("desktop:load-settings"),
     saveSettings: (payload) => ipcRenderer.invoke("desktop:save-settings", payload),
+    importSession: (payload) => ipcRenderer.invoke("desktop:import-session", payload),
     changeCredentialStorage: (action) => ipcRenderer.invoke("desktop:change-credential-storage", action),
     resolveOwnModelIds: (payload) => ipcRenderer.invoke("desktop:resolve-own-model-ids", payload),
     showConfirmDialog: (payload) => ipcRenderer.invoke("desktop:show-confirm-dialog", payload),

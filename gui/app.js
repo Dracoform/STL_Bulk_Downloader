@@ -1996,7 +1996,14 @@ function buildCookieFromInputs() {
 let managedSession = {};
 
 function applyCredentialStatus(status) {
+    const changed = managedSession.revision !== undefined && status?.revision !== managedSession.revision;
     managedSession = status || {};
+    if (changed) {
+        modelIdCatalogCache = [];
+        batchProgressState = sanitizeBatchProgressState();
+        setModelIdEntriesFromText("");
+        if (elements.manualRetryIdsInput) elements.manualRetryIdsInput.value = "";
+    }
     const legacy = document.getElementById("legacyCredentialOptions");
     const showLegacy = ["plaintext", "encrypted", "unreadable"].includes(status?.legacy);
     legacy.hidden = !showLegacy;
@@ -2034,15 +2041,10 @@ async function changeCredentialStorage(action) {
 }
 
 function analyzeCookie() {
-    const phpSessid = normalizeCookieFieldValue(elements.phpSessidInput.value, "PHPSESSID");
-    const cfClearance = normalizeCookieFieldValue(elements.cfClearanceInput.value, "cf_clearance");
-    const normalized = buildCookieFromInputs();
-
     return {
-        normalized,
-        hasCookie: normalized.length > 0 || Boolean(managedSession.hasPhpSession),
-        hasPhpSession: Boolean(phpSessid) || Boolean(managedSession.hasPhpSession),
-        hasCfClearance: Boolean(cfClearance) || Boolean(managedSession.hasCfClearance)
+        hasCookie: Boolean(managedSession.hasPhpSession),
+        hasPhpSession: Boolean(managedSession.hasPhpSession),
+        hasCfClearance: Boolean(managedSession.hasCfClearance)
     };
 }
 
@@ -2059,14 +2061,9 @@ function normalizePublishableKeyValue(value) {
 }
 
 function analyzeMedusaAuth() {
-    const medusaJwt = normalizeJwtValue(elements.jwtInput.value);
-    const medusaPublishableKey = normalizePublishableKeyValue(elements.publishableKeyInput.value);
-
     return {
-        medusaJwt,
-        medusaPublishableKey,
-        hasMedusaJwt: Boolean(medusaJwt) || Boolean(managedSession.hasMedusaJwt),
-        hasMedusaPublishableKey: Boolean(medusaPublishableKey) || Boolean(managedSession.hasPublishableKey)
+        hasMedusaJwt: Boolean(managedSession.hasMedusaJwt),
+        hasMedusaPublishableKey: Boolean(managedSession.hasPublishableKey)
     };
 }
 
@@ -2081,7 +2078,7 @@ function buildRequirementState() {
             label: "Cookie parts are provided",
             pass: cookieState.hasCookie,
             required: true,
-            help: "Fill PHPSESSID and cf_clearance from a download request Cookie header."
+            help: "Capture a session, or enter credentials and apply them using the manual import button."
         },
         {
             label: "Cookie includes PHPSESSID",
@@ -2286,6 +2283,7 @@ function refreshDashboard() {
 
 function getSettingsSnapshot() {
     return {
+        sessionRevision: managedSession.revision,
         modelIdsText: elements.idsInput.value,
         modelIdCatalog: getModelIdCatalogSnapshot(),
         downloadRoot: elements.downloadRootInput.value,
@@ -2729,9 +2727,7 @@ async function autoLoadOwnModelIds(options = {}) {
 
     try {
         const response = await mmfDesktopApi.resolveOwnModelIds({
-            cookie: buildCookieFromInputs(),
-            medusaJwt: normalizeJwtValue(elements.jwtInput.value),
-            medusaPublishableKey: normalizePublishableKeyValue(elements.publishableKeyInput.value),
+            sessionRevision: managedSession.revision,
             catalogLoadMode,
             creatorIdFilter
         });
@@ -3304,9 +3300,7 @@ async function loadRuntimeInfo() {
 
 function collectExecutionConfig() {
     return {
-        cookie: buildCookieFromInputs(),
-        medusaJwt: normalizeJwtValue(elements.jwtInput.value),
-        medusaPublishableKey: normalizePublishableKeyValue(elements.publishableKeyInput.value),
+        sessionRevision: managedSession.revision,
         modelIdsText: elements.idsInput.value,
         catalogLoadMode: getCatalogLoadMode(),
         creatorIdFilter: getCreatorIdFilter(),
@@ -4242,6 +4236,26 @@ if (elements.clearCatalogBtn) {
         scheduleSettingsSave();
     });
 }
+
+document.getElementById("importSessionBtn").addEventListener("click", async () => {
+    try {
+        const result = await mmfDesktopApi.importSession({
+            sessionRevision: managedSession.revision,
+            cookie: buildCookieFromInputs(),
+            medusaJwt: normalizeJwtValue(elements.jwtInput.value),
+            medusaPublishableKey: normalizePublishableKeyValue(elements.publishableKeyInput.value)
+        });
+        if (!result.ok) {
+            setStatus("The credentials could not be applied. Check the cookie fields and finish any active workflow.", "warn");
+            return;
+        }
+        clearSessionFieldsInForm();
+        applyCredentialStatus(result.credentialStatus);
+        refreshDashboard();
+    } catch (_error) {
+        setStatus("Credential import failed.", "warn");
+    }
+});
 
 document.getElementById("rememberSessionBtn").addEventListener("click", () => changeCredentialStorage("remember"));
 document.getElementById("migrateLegacyCredentialsBtn").addEventListener("click", () => changeCredentialStorage("migrate"));

@@ -1,7 +1,7 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage } = require("electron");
 const path = require("path");
 const { pathToFileURL } = require("node:url");
-const { createDesktopCredentialStore, withoutSecrets } = require("./desktop-credential-store");
+const { createDesktopCredentialStore, withoutSecrets, credentialScope, scopePreferences } = require("./desktop-credential-store");
 const { createDesktopIpcRegistrar, protectDesktopNavigation } = require("./desktop-ipc");
 const fs = require("fs");
 const https = require("https");
@@ -15,7 +15,7 @@ const {
     clearMmfBrowserSession
 } = require("./mmf-auth");
 const { resolveOwnCatalog } = require("./mmf-catalog");
-const { CUSTOMER_PROFILE_URL, requestMmfJson } = require("./mmf-request-policy");
+const { CUSTOMER_PROFILE_URL, requestMmfJson, scopedCookieHeader } = require("./mmf-request-policy");
 
 const isWindows = process.platform === "win32";
 const isMac = process.platform === "darwin";
@@ -24,6 +24,8 @@ const APP_STORAGE_DIR = "MyMiniFactoryBulkDownloader";
 let mainWindow = null;
 let activeRun = null;
 let runCounter = 0;
+let sessionRevision = 0;
+let logoutInProgress = false;
 
 function configureStoragePaths() {
     try {
@@ -68,6 +70,7 @@ const DEFAULT_SETTINGS = {
     modelIdsText: "",
     modelIdCatalog: [],
     mmfUsername: "",
+    mmfAccountId: "",
     sessionCapturedAt: "",
     downloadRoot: "",
     downloadRootHistory: [],
@@ -150,6 +153,8 @@ function sanitizeSettings(raw) {
         modelIdsText: typeof source.modelIdsText === "string" ? source.modelIdsText : DEFAULT_SETTINGS.modelIdsText,
         modelIdCatalog: sanitizeModelIdCatalog(source.modelIdCatalog),
         mmfUsername: typeof source.mmfUsername === "string" ? source.mmfUsername.trim() : DEFAULT_SETTINGS.mmfUsername,
+        mmfAccountId: typeof source.mmfAccountId === "string" && /^\d+$/.test(source.mmfAccountId)
+            ? source.mmfAccountId : "",
         sessionCapturedAt: typeof source.sessionCapturedAt === "string"
             ? source.sessionCapturedAt.trim()
             : DEFAULT_SETTINGS.sessionCapturedAt,
@@ -365,7 +370,9 @@ const desktopCredentials = createDesktopCredentialStore({
 
 function loadPreferencesFromDisk() {
     try {
-        return withoutSecrets(sanitizeSettings(desktopCredentials.getPreferences()));
+        const raw = desktopCredentials.getPreferences();
+        const scope = credentialScope(desktopCredentials.getSession());
+        return withoutSecrets(sanitizeSettings(scopePreferences(raw, DEFAULT_SETTINGS, scope)));
     } catch (_error) {
         return withoutSecrets(DEFAULT_SETTINGS);
     }
@@ -380,8 +387,24 @@ function saveSettingsToDisk(partialSettings) {
         ...loadPreferencesFromDisk(),
         ...(partialSettings && typeof partialSettings === "object" ? partialSettings : {})
     }));
-    desktopCredentials.savePreferences(merged);
+    desktopCredentials.savePreferences({ ...merged, catalogScope: credentialScope(desktopCredentials.getSession()) });
     return merged;
+}
+
+function currentCredentialStatus() {
+    return { ...desktopCredentials.status(), revision: sessionRevision };
+}
+
+function replaceDesktopSession(credentials, capturedAt) {
+    const previousScope = credentialScope(desktopCredentials.getSession());
+    desktopCredentials.setSession(credentials);
+    if (credentialScope(credentials) !== previousScope) sessionRevision++;
+    saveSettingsToDisk({ sessionCapturedAt: capturedAt || new Date().toISOString() });
+    return currentCredentialStatus();
+}
+
+function staleSession(revision) {
+    return logoutInProgress || revision !== sessionRevision;
 }
 
 function sleep(ms) {
@@ -2236,12 +2259,16 @@ function requestJson(url, options = {}) {
 
 async function resolveOwnModelIds(rawConfig) {
     const config = rawConfig && typeof rawConfig === "object" ? rawConfig : {};
+    const revision = config.sessionRevision;
+    if (staleSession(revision)) {
+        return { ok: false, message: "The active session changed. Retry from the current account." };
+    }
     const saved = loadSettingsFromDisk();
 
-    const cookie = normalizeCookie(config.cookie || saved.cookie || "");
-    const medusaJwt = normalizeMedusaJwt(config.medusaJwt || saved.medusaJwt || "");
+    const cookie = scopedCookieHeader(saved.cookie);
+    const medusaJwt = normalizeMedusaJwt(saved.medusaJwt);
     const medusaPublishableKey = normalizePublishableKey(
-        config.medusaPublishableKey || saved.medusaPublishableKey || ""
+        saved.medusaPublishableKey
     );
     const creatorIdFilterSource = config.creatorIdFilter !== undefined
         ? config.creatorIdFilter
@@ -2282,11 +2309,17 @@ async function resolveOwnModelIds(rawConfig) {
             medusaJwt,
             medusaPublishableKey,
             catalogLoadMode,
+            expectedMmfId: saved.mmfAccountId,
             creatorIdFilter,
             rateLimits: RATE_LIMITS,
-            onProgress: (payload) => emitRendererEvent("catalog:progress", payload)
+            onProgress: (payload) => {
+                if (!staleSession(revision)) emitRendererEvent("catalog:progress", payload);
+            }
         });
 
+        if (staleSession(revision)) {
+            return { ok: false, message: "The active session changed. Previous results were discarded." };
+        }
         if (!result.ok) {
             return {
                 ok: false,
@@ -2294,6 +2327,7 @@ async function resolveOwnModelIds(rawConfig) {
             };
         }
 
+        saveSettingsToDisk({ mmfAccountId: result.mmfId, mmfUsername: result.username });
         return result;
     } catch (error) {
         return {
@@ -2470,7 +2504,7 @@ function buildStepPlan(stepKey, rawConfig) {
     const stlFilesPath = runtime.stlFilesPath;
 
     const saved = loadSettingsFromDisk();
-    const cookie = normalizeCookie(config.cookie || saved.cookie || "");
+    const cookie = scopedCookieHeader(saved.cookie);
     if ((stepKey === "step1" || stepKey === "step2-test" || stepKey === "step2-full") && /[\x00-\x1f\x7f]/.test(cookie)) {
         return { accepted: false, message: "The MMF cookie contains an invalid control character." };
     }
@@ -2911,11 +2945,28 @@ handleDesktopIpc("desktop:get-category-taxonomy", async () => {
 });
 
 handleDesktopIpc("desktop:load-settings", async () => {
-    return { ...loadPreferencesFromDisk(), credentialStatus: desktopCredentials.status() };
+    return { ...loadPreferencesFromDisk(), credentialStatus: currentCredentialStatus() };
 });
 
 handleDesktopIpc("desktop:save-settings", async (_event, payload) => {
-    return saveSettingsToDisk(payload);
+    if (staleSession(payload?.sessionRevision)) {
+        return { ok: false, code: "stale-session" };
+    }
+    const { mmfAccountId, mmfUsername, sessionCapturedAt, ...preferences } = payload;
+    return saveSettingsToDisk(preferences);
+});
+
+handleDesktopIpc("desktop:import-session", async (_event, payload) => {
+    if (activeRun || staleSession(payload?.sessionRevision)) {
+        return { ok: false, code: "stale-session" };
+    }
+    const cookie = scopedCookieHeader(normalizeCookie(payload?.cookie));
+    const medusaJwt = normalizeMedusaJwt(payload?.medusaJwt);
+    const medusaPublishableKey = normalizePublishableKey(payload?.medusaPublishableKey);
+    if (!cookie || [medusaJwt, medusaPublishableKey].some((value) => /[\x00-\x20\x7f]/.test(value))) {
+        return { ok: false, code: "invalid-credentials" };
+    }
+    return { ok: true, credentialStatus: replaceDesktopSession({ cookie, medusaJwt, medusaPublishableKey }) };
 });
 
 handleDesktopIpc("desktop:change-credential-storage", async (_event, action) => {
@@ -2943,6 +2994,7 @@ handleDesktopIpc("desktop:change-credential-storage", async (_event, action) => 
         return { ok: false, code: "unsupported-action" };
     }
     const choice = choices[action];
+    const revision = sessionRevision;
     const { response } = await dialog.showMessageBox(mainWindow, {
         type: "question",
         message: choice.title,
@@ -2951,8 +3003,14 @@ handleDesktopIpc("desktop:change-credential-storage", async (_event, action) => 
         cancelId: 0,
         defaultId: 0
     });
+    if (logoutInProgress || staleSession(revision) || (action === "migrate" && activeRun)) {
+        return { ok: false, code: "stale-session", credentialStatus: currentCredentialStatus() };
+    }
     const result = choice.apply(response === 1);
-    return { ...result, credentialStatus: desktopCredentials.status() };
+    if (result.ok && action === "migrate") {
+        sessionRevision++;
+    }
+    return { ...result, credentialStatus: currentCredentialStatus() };
 });
 
 handleDesktopIpc("desktop:resolve-own-model-ids", async (_event, payload) => {
@@ -2987,7 +3045,7 @@ handleDesktopIpc("desktop:open-mmf-login", async () => {
             saved.cookie || saved.medusaJwt || saved.medusaPublishableKey
         );
 
-        return await openMmfLoginWindow(saved.mmfUsername || "", {
+        return await openMmfLoginWindow(saved.mmfAccountId ? saved.mmfUsername : "", {
             forceLogin: !hasSavedSession
         });
     } catch (error) {
@@ -3002,7 +3060,7 @@ handleDesktopIpc("desktop:clear-mmf-browser-session", async () => {
     try {
         const browser = await clearMmfBrowserSession();
         const local = desktopCredentials.clearSession();
-        return { ok: browser.ok && local.ok, credentialStatus: desktopCredentials.status() };
+        return { ok: browser.ok && local.ok, credentialStatus: currentCredentialStatus() };
     } catch (error) {
         return {
             ok: false,
@@ -3012,11 +3070,16 @@ handleDesktopIpc("desktop:clear-mmf-browser-session", async () => {
 });
 
 handleDesktopIpc("desktop:capture-mmf-session", async () => {
+    if (activeRun || logoutInProgress) {
+        return { ok: false, message: "Finish the current workflow before replacing the session." };
+    }
+    const revision = sessionRevision;
     const captured = await captureMmfSession();
+    if (activeRun || staleSession(revision)) {
+        return { ok: false, message: "The active session changed during capture." };
+    }
     if (captured?.ok) {
-        desktopCredentials.setSession(captured);
-        saveSettingsToDisk({ sessionCapturedAt: captured.capturedAt || new Date().toISOString() });
-        return { ok: true, credentialStatus: desktopCredentials.status(),
+        return { ok: true, credentialStatus: replaceDesktopSession(captured, captured.capturedAt),
             hasMedusaJwt: captured.hasMedusaJwt,
             hasPublishableKey: captured.hasPublishableKey };
     }
@@ -3038,6 +3101,10 @@ handleDesktopIpc("desktop:close-mmf-login", async () => {
 
 handleDesktopIpc("desktop:start-workflow-step", async (_event, payload) => {
     const stepKey = payload && typeof payload.stepKey === "string" ? payload.stepKey : "";
+    const revision = payload?.config?.sessionRevision;
+    if (staleSession(revision)) {
+        return { accepted: false, message: "The active session changed. Retry from the current account." };
+    }
     const permissionCheck = await ensureWorkflowPermissions(stepKey, payload ? payload.config : null);
     if (!permissionCheck.ok) {
         return {
@@ -3047,6 +3114,9 @@ handleDesktopIpc("desktop:start-workflow-step", async (_event, payload) => {
         };
     }
 
+    if (staleSession(revision)) {
+        return { accepted: false, message: "The active session changed. Retry from the current account." };
+    }
     const plan = buildStepPlan(stepKey, payload ? payload.config : null);
     if (!plan.accepted) {
         return {

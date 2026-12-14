@@ -1,4 +1,5 @@
 const fs = require("node:fs");
+const { createHash } = require("node:crypto");
 const path = require("node:path");
 
 const SECRET_KEYS = ["cookie", "medusaJwt", "medusaPublishableKey"];
@@ -17,6 +18,37 @@ function credentialsFrom(record) {
     return Object.fromEntries(SECRET_KEYS.map((key) => [
         key, typeof record?.[key] === "string" ? record[key] : ""
     ]));
+}
+
+const SESSION_PREFERENCE_KEYS = [
+    "modelIdsText", "modelIdCatalog", "batchProgress", "manualRetryIdsText",
+    "mmfUsername", "mmfAccountId", "sessionCapturedAt"
+];
+
+function credentialScope(credentials) {
+    const values = credentialsFrom(credentials);
+    if (!values.cookie) {
+        return "";
+    }
+    return createHash("sha256").update(JSON.stringify(values)).digest("hex");
+}
+
+function scopePreferences(preferences, defaults, scope) {
+    const scoped = { ...preferences };
+    delete scoped.catalogScope;
+    // Legacy catalogs have no account binding. Keep a plain manual list only
+    // when it contains no stored catalog or completion history and no session exists.
+    if (preferences.catalogScope !== scope) {
+        const manualIds = !scope && !preferences.catalogScope && !preferences.modelIdCatalog?.length
+            && !preferences.batchProgress?.completedIds?.length ? scoped.modelIdsText : undefined;
+        for (const key of SESSION_PREFERENCE_KEYS) {
+            scoped[key] = defaults[key];
+        }
+        if (typeof manualIds === "string") {
+            scoped.modelIdsText = manualIds;
+        }
+    }
+    return scoped;
 }
 
 function readRecord(file) {
@@ -249,4 +281,4 @@ function createDesktopCredentialStore({
     return { getPreferences, savePreferences, getSession, setSession, status, remember, removeLegacy, migrateLegacy, clearSession };
 }
 
-module.exports = { createDesktopCredentialStore, withoutSecrets, writePrivateRecord };
+module.exports = { createDesktopCredentialStore, withoutSecrets, writePrivateRecord, credentialScope, scopePreferences };
