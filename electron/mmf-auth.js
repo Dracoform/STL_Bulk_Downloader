@@ -1,6 +1,6 @@
 const { BrowserWindow, session } = require("electron");
 
-const MMF_PARTITION = "persist:mmf-auth";
+const MMF_PARTITION = "mmf-auth";
 const MMF_ORIGIN = "https://www.myminifactory.com";
 const MMF_HOME_URL = "https://www.myminifactory.com/";
 const MMF_LOGIN_URL = "https://www.myminifactory.com/login";

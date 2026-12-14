@@ -57,6 +57,17 @@
             <div class="button-row auth-actions">
                 <button id="openMmfLoginBtn" type="button" class="btn btn-primary">Open MyMiniFactory</button>
                 <button id="captureMmfSessionBtn" type="button" class="btn btn-secondary">Capture session</button>
+                <span id="rememberSessionControl" hidden>
+                    <button id="rememberSessionBtn" type="button" class="btn btn-secondary">Remember session</button>
+                </span>
+            </div>
+
+            <div id="legacyCredentialOptions" hidden>
+                <p id="credentialStorageHint" class="hint" aria-live="polite"></p>
+                <div class="button-row">
+                    <button id="removeLegacyCredentialsBtn" type="button" class="btn btn-secondary">Remove legacy credentials</button>
+                    <button id="migrateLegacyCredentialsBtn" type="button" class="btn btn-secondary">Migrate to protected storage</button>
+                </div>
             </div>
 
             <details class="advanced-panel">

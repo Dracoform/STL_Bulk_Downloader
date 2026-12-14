@@ -1993,6 +1993,46 @@ function buildCookieFromInputs() {
     return parts.join("; ");
 }
 
+let managedSession = {};
+
+function applyCredentialStatus(status) {
+    managedSession = status || {};
+    const legacy = document.getElementById("legacyCredentialOptions");
+    const showLegacy = ["plaintext", "encrypted", "unreadable"].includes(status?.legacy);
+    legacy.hidden = !showLegacy;
+    document.getElementById("migrateLegacyCredentialsBtn").disabled = !status?.canProtect || status.legacy === "unreadable";
+    document.getElementById("removeLegacyCredentialsBtn").disabled = status?.legacy === "unreadable";
+    document.getElementById("credentialStorageHint").textContent = status?.legacy === "unreadable"
+        ? "Legacy credential storage could not be read. You can sign in for a session in memory."
+        : "Fresh sign-in is recommended. You can remove the ignored legacy entries or explicitly migrate them to protected storage."
+            + (status?.canProtect ? "" : " Protected storage is unavailable on this device.");
+    document.getElementById("rememberSessionControl").hidden = !status?.canProtect || !status?.hasPhpSession;
+}
+
+async function changeCredentialStorage(action) {
+    try {
+        const response = await mmfDesktopApi.changeCredentialStorage(action);
+        applyCredentialStatus(response.credentialStatus);
+        const messages = {
+            "protected-unavailable": "Protected storage is unavailable. You can sign in for this session.",
+            "protected-write-failed": "The protected session could not be saved.",
+            "migration-incomplete": "Migration could not finish. Retry, or sign in again and remove the legacy credentials.",
+            "different-session-saved": "A different protected session already exists. You can sign in again and remove the legacy entries.",
+            "legacy-removal-failed": "The legacy entries could not be removed.",
+            "legacy-changed": "The legacy entries changed during migration. Review them and retry."
+        };
+        if (response.ok) {
+            setStatus(action === "remove" ? "Legacy entries removed. Older copies may remain in backups or on disk."
+                : "Session stored using protected OS storage.", "ok");
+        } else if (response.code !== "consent-required") {
+            setStatus(messages[response.code] || "Credential storage could not be changed.", "warn");
+        }
+        refreshDashboard();
+    } catch (_error) {
+        setStatus("Credential storage could not be changed.", "warn");
+    }
+}
+
 function analyzeCookie() {
     const phpSessid = normalizeCookieFieldValue(elements.phpSessidInput.value, "PHPSESSID");
     const cfClearance = normalizeCookieFieldValue(elements.cfClearanceInput.value, "cf_clearance");
@@ -2000,9 +2040,9 @@ function analyzeCookie() {
 
     return {
         normalized,
-        hasCookie: normalized.length > 0,
-        hasPhpSession: Boolean(phpSessid),
-        hasCfClearance: Boolean(cfClearance)
+        hasCookie: normalized.length > 0 || Boolean(managedSession.hasPhpSession),
+        hasPhpSession: Boolean(phpSessid) || Boolean(managedSession.hasPhpSession),
+        hasCfClearance: Boolean(cfClearance) || Boolean(managedSession.hasCfClearance)
     };
 }
 
@@ -2025,8 +2065,8 @@ function analyzeMedusaAuth() {
     return {
         medusaJwt,
         medusaPublishableKey,
-        hasMedusaJwt: Boolean(medusaJwt),
-        hasMedusaPublishableKey: Boolean(medusaPublishableKey)
+        hasMedusaJwt: Boolean(medusaJwt) || Boolean(managedSession.hasMedusaJwt),
+        hasMedusaPublishableKey: Boolean(medusaPublishableKey) || Boolean(managedSession.hasPublishableKey)
     };
 }
 
@@ -2246,9 +2286,6 @@ function refreshDashboard() {
 
 function getSettingsSnapshot() {
     return {
-        cookie: buildCookieFromInputs(),
-        medusaJwt: normalizeJwtValue(elements.jwtInput.value),
-        medusaPublishableKey: normalizePublishableKeyValue(elements.publishableKeyInput.value),
         modelIdsText: elements.idsInput.value,
         modelIdCatalog: getModelIdCatalogSnapshot(),
         downloadRoot: elements.downloadRootInput.value,
@@ -2283,17 +2320,7 @@ function applySettingsToForm(settings) {
 
     settingsApplyInProgress = true;
 
-    if (typeof settings.cookie === "string" && settings.cookie.trim()) {
-        const parts = parseLegacyCookie(settings.cookie);
-        elements.phpSessidInput.value = parts.phpSessid;
-        elements.cfClearanceInput.value = parts.cfClearance;
-    }
-    if (typeof settings.medusaJwt === "string") {
-        elements.jwtInput.value = normalizeJwtValue(settings.medusaJwt);
-    }
-    if (typeof settings.medusaPublishableKey === "string") {
-        elements.publishableKeyInput.value = normalizePublishableKeyValue(settings.medusaPublishableKey);
-    }
+    applyCredentialStatus(settings.credentialStatus);
 
     batchProgressState = sanitizeBatchProgressState(settings.batchProgress);
     setBatchSizeSelection(settings.batchSizeSelection);
@@ -2559,26 +2586,6 @@ async function copyText(text) {
     helper.remove();
 }
 
-function applyCapturedSessionToForm(session) {
-    if (!session || !session.ok) {
-        return;
-    }
-
-    if (typeof session.cookie === "string" && session.cookie.trim()) {
-        const parts = parseLegacyCookie(session.cookie);
-        elements.phpSessidInput.value = parts.phpSessid;
-        elements.cfClearanceInput.value = parts.cfClearance;
-    }
-
-    if (typeof session.medusaJwt === "string" && session.medusaJwt.trim()) {
-        elements.jwtInput.value = normalizeJwtValue(session.medusaJwt);
-    }
-
-    if (typeof session.medusaPublishableKey === "string" && session.medusaPublishableKey.trim()) {
-        elements.publishableKeyInput.value = normalizePublishableKeyValue(session.medusaPublishableKey);
-    }
-}
-
 async function openMmfLoginFromUi() {
     if (!mmfDesktopApi || !mmfDesktopApi.openMmfLogin) {
         setStatus("MMF browser is available only in desktop mode.", "warn");
@@ -2635,7 +2642,8 @@ async function captureMmfSessionFromUi() {
             return;
         }
 
-        applyCapturedSessionToForm(session);
+        clearSessionFieldsInForm();
+        applyCredentialStatus(session.credentialStatus);
         refreshDashboard();
         scheduleSettingsSave();
         await checkMmfSessionFromUi(true);
@@ -4235,13 +4243,23 @@ if (elements.clearCatalogBtn) {
     });
 }
 
+document.getElementById("rememberSessionBtn").addEventListener("click", () => changeCredentialStorage("remember"));
+document.getElementById("migrateLegacyCredentialsBtn").addEventListener("click", () => changeCredentialStorage("migrate"));
+document.getElementById("removeLegacyCredentialsBtn").addEventListener("click", () => changeCredentialStorage("remove"));
+
 if (elements.clearSessionBtn) {
     elements.clearSessionBtn.addEventListener("click", async () => {
         clearSessionFieldsInForm();
         elements.testModeCheck.checked = true;
         try {
             if (mmfDesktopApi && mmfDesktopApi.clearMmfBrowserSession) {
-                await mmfDesktopApi.clearMmfBrowserSession();
+                const result = await mmfDesktopApi.clearMmfBrowserSession();
+                applyCredentialStatus(result.credentialStatus);
+                if (!result.ok) {
+                    setStatus("Session clearing was incomplete. Try again.", "warn");
+                    refreshDashboard();
+                    return;
+                }
             }
 
             if (mmfDesktopApi && mmfDesktopApi.saveSettings) {

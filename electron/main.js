@@ -1,6 +1,7 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage } = require("electron");
 const path = require("path");
 const { pathToFileURL } = require("node:url");
+const { createDesktopCredentialStore, withoutSecrets } = require("./desktop-credential-store");
 const { createDesktopIpcRegistrar, protectDesktopNavigation } = require("./desktop-ipc");
 const fs = require("fs");
 const https = require("https");
@@ -11,8 +12,7 @@ const {
     openMmfLoginWindow,
     closeMmfLoginWindow,
     captureMmfSession,
-    clearMmfBrowserSession,
-    probeMmfSessionCookies
+    clearMmfBrowserSession
 } = require("./mmf-auth");
 const { resolveOwnCatalog } = require("./mmf-catalog");
 const { CUSTOMER_PROFILE_URL, requestMmfJson } = require("./mmf-request-policy");
@@ -48,7 +48,6 @@ function configureStoragePaths() {
 configureStoragePaths();
 
 const SETTINGS_FILE_NAME = "desktop-settings.json";
-const SECRET_SETTING_KEYS = ["cookie", "medusaJwt", "medusaPublishableKey"];
 const CATEGORY_TAXONOMY_FILE_NAME = "categories-taxonomy.json";
 const CATEGORY_TAXONOMY_RELATIVE_PATH = path.join("gui", CATEGORY_TAXONOMY_FILE_NAME);
 const RATE_LIMITS = {
@@ -357,146 +356,31 @@ function sanitizeBatchProgress(rawProgress) {
     };
 }
 
-function isSecretEncryptionAvailable() {
+const desktopCredentials = createDesktopCredentialStore({
+    legacyFile: getSettingsFilePath(),
+    preferencesFile: path.join(app.getPath("userData"), "desktop-preferences.json"),
+    protectedFile: path.join(app.getPath("userData"), "desktop-credentials.json"),
+    safeStorage
+});
+
+function loadPreferencesFromDisk() {
     try {
-        return safeStorage.isEncryptionAvailable();
+        return withoutSecrets(sanitizeSettings(desktopCredentials.getPreferences()));
     } catch (_error) {
-        return false;
-    }
-}
-
-function encryptSecretValue(plainText) {
-    if (!plainText || !isSecretEncryptionAvailable()) {
-        return plainText;
-    }
-
-    const encrypted = safeStorage.encryptString(plainText);
-    return `enc:${encrypted.toString("base64")}`;
-}
-
-function decryptSecretValue(storedValue) {
-    if (typeof storedValue !== "string" || !storedValue) {
-        return "";
-    }
-
-    if (!storedValue.startsWith("enc:")) {
-        return storedValue;
-    }
-
-    if (!isSecretEncryptionAvailable()) {
-        return "";
-    }
-
-    try {
-        const encryptedBuffer = Buffer.from(storedValue.slice(4), "base64");
-        return safeStorage.decryptString(encryptedBuffer);
-    } catch (_error) {
-        return "";
-    }
-}
-
-function decryptSettingsFromDisk(rawSettings) {
-    const source = rawSettings && typeof rawSettings === "object" ? rawSettings : {};
-    const decrypted = { ...source };
-
-    SECRET_SETTING_KEYS.forEach((key) => {
-        if (typeof decrypted[key] === "string") {
-            decrypted[key] = decryptSecretValue(decrypted[key]);
-        }
-    });
-
-    return decrypted;
-}
-
-function encryptSettingsForDisk(settings) {
-    const encrypted = {
-        ...settings,
-        secretsEncrypted: isSecretEncryptionAvailable()
-    };
-
-    SECRET_SETTING_KEYS.forEach((key) => {
-        if (typeof encrypted[key] === "string" && encrypted[key]) {
-            encrypted[key] = encryptSecretValue(encrypted[key]);
-        }
-    });
-
-    return encrypted;
-}
-
-function restrictSettingsFilePermissions() {
-    try {
-        fs.chmodSync(getSettingsFilePath(), 0o600);
-    } catch (_error) {
-        // Best-effort on platforms that support chmod.
-    }
-}
-
-function migratePlaintextSecretsIfNeeded() {
-    if (!isSecretEncryptionAvailable()) {
-        return;
-    }
-
-    try {
-        const settingsFilePath = getSettingsFilePath();
-        if (!fs.existsSync(settingsFilePath)) {
-            return;
-        }
-
-        const parsed = JSON.parse(fs.readFileSync(settingsFilePath, "utf8"));
-        const needsMigration = SECRET_SETTING_KEYS.some((key) => {
-            const value = parsed && parsed[key];
-            return typeof value === "string" && value && !value.startsWith("enc:");
-        });
-
-        if (!needsMigration) {
-            return;
-        }
-
-        const merged = sanitizeSettings(decryptSettingsFromDisk(parsed));
-        fs.writeFileSync(
-            settingsFilePath,
-            JSON.stringify(encryptSettingsForDisk(merged), null, 2),
-            "utf8"
-        );
-        restrictSettingsFilePermissions();
-    } catch (_error) {
-        // Ignore migration failures; user can re-enter secrets.
+        return withoutSecrets(DEFAULT_SETTINGS);
     }
 }
 
 function loadSettingsFromDisk() {
-    try {
-        const settingsFilePath = getSettingsFilePath();
-        if (!fs.existsSync(settingsFilePath)) {
-            return { ...DEFAULT_SETTINGS };
-        }
-
-        const fileContent = fs.readFileSync(settingsFilePath, "utf8");
-        const parsed = JSON.parse(fileContent);
-        return {
-            ...DEFAULT_SETTINGS,
-            ...sanitizeSettings(decryptSettingsFromDisk(parsed))
-        };
-    } catch (_error) {
-        return { ...DEFAULT_SETTINGS };
-    }
+    return { ...loadPreferencesFromDisk(), ...desktopCredentials.getSession() };
 }
 
 function saveSettingsToDisk(partialSettings) {
-    const current = loadSettingsFromDisk();
-    const merged = sanitizeSettings({
-        ...current,
+    const merged = withoutSecrets(sanitizeSettings({
+        ...loadPreferencesFromDisk(),
         ...(partialSettings && typeof partialSettings === "object" ? partialSettings : {})
-    });
-
-    const settingsFilePath = getSettingsFilePath();
-    fs.writeFileSync(
-        settingsFilePath,
-        JSON.stringify(encryptSettingsForDisk(merged), null, 2),
-        "utf8"
-    );
-    restrictSettingsFilePermissions();
-
+    }));
+    desktopCredentials.savePreferences(merged);
     return merged;
 }
 
@@ -527,6 +411,7 @@ function clearSavedMmfSession() {
         return false;
     }
 
+    desktopCredentials.clearSession();
     saveSettingsToDisk({
         cookie: "",
         medusaJwt: "",
@@ -595,17 +480,6 @@ async function validateStoredMmfSession() {
             valid: false,
             reason: "missing",
             message: "No MMF session saved."
-        };
-    }
-
-    const cookieProbe = await probeMmfSessionCookies();
-    if (!cookieProbe.valid) {
-        return {
-            ok: true,
-            valid: false,
-            reason: "browser-session-empty",
-            message: "Browser session is empty. Use Sign in and Capture session again.",
-            cookieNames: cookieProbe.cookieNames
         };
     }
 
@@ -3037,11 +2911,48 @@ handleDesktopIpc("desktop:get-category-taxonomy", async () => {
 });
 
 handleDesktopIpc("desktop:load-settings", async () => {
-    return loadSettingsFromDisk();
+    return { ...loadPreferencesFromDisk(), credentialStatus: desktopCredentials.status() };
 });
 
 handleDesktopIpc("desktop:save-settings", async (_event, payload) => {
     return saveSettingsToDisk(payload);
+});
+
+handleDesktopIpc("desktop:change-credential-storage", async (_event, action) => {
+    const choices = {
+        migrate: {
+            title: "Migrate legacy credentials?",
+            detail: "Fresh sign-in is recommended. Migration uses protected OS storage and removes the old entries only after the new copy is verified.",
+            button: "Migrate credentials",
+            apply: desktopCredentials.migrateLegacy
+        },
+        remove: {
+            title: "Remove legacy credentials?",
+            detail: "Sign in again for a fresh session. Older copies may remain in backups, snapshots or on storage media.",
+            button: "Remove legacy credentials",
+            apply: desktopCredentials.removeLegacy
+        },
+        remember: {
+            title: "Remember the current session on this device?",
+            detail: "The app will use protected OS storage. You can also keep this session in memory only.",
+            button: "Remember session",
+            apply: desktopCredentials.remember
+        }
+    };
+    if (typeof action !== "string" || !Object.hasOwn(choices, action)) {
+        return { ok: false, code: "unsupported-action" };
+    }
+    const choice = choices[action];
+    const { response } = await dialog.showMessageBox(mainWindow, {
+        type: "question",
+        message: choice.title,
+        detail: choice.detail,
+        buttons: ["Cancel", choice.button],
+        cancelId: 0,
+        defaultId: 0
+    });
+    const result = choice.apply(response === 1);
+    return { ...result, credentialStatus: desktopCredentials.status() };
 });
 
 handleDesktopIpc("desktop:resolve-own-model-ids", async (_event, payload) => {
@@ -3089,7 +3000,9 @@ handleDesktopIpc("desktop:open-mmf-login", async () => {
 
 handleDesktopIpc("desktop:clear-mmf-browser-session", async () => {
     try {
-        return await clearMmfBrowserSession();
+        const browser = await clearMmfBrowserSession();
+        const local = desktopCredentials.clearSession();
+        return { ok: browser.ok && local.ok, credentialStatus: desktopCredentials.status() };
     } catch (error) {
         return {
             ok: false,
@@ -3100,17 +3013,18 @@ handleDesktopIpc("desktop:clear-mmf-browser-session", async () => {
 
 handleDesktopIpc("desktop:capture-mmf-session", async () => {
     const captured = await captureMmfSession();
-    if (captured && captured.ok) {
-        saveSettingsToDisk({
-            cookie: captured.cookie,
-            medusaJwt: captured.medusaJwt || "",
-            medusaPublishableKey: captured.medusaPublishableKey || "",
-            mmfUsername: captured.mmfUsername || "",
-            sessionCapturedAt: captured.capturedAt || new Date().toISOString()
-        });
+    if (captured?.ok) {
+        desktopCredentials.setSession(captured);
+        saveSettingsToDisk({ sessionCapturedAt: captured.capturedAt || new Date().toISOString() });
+        return { ok: true, credentialStatus: desktopCredentials.status(),
+            hasMedusaJwt: captured.hasMedusaJwt,
+            hasPublishableKey: captured.hasPublishableKey };
     }
-
-    return captured;
+    return {
+        ok: false,
+        openedLoginWindow: Boolean(captured?.openedLoginWindow),
+        message: captured?.message || "Session capture failed."
+    };
 });
 
 handleDesktopIpc("desktop:validate-mmf-session", async () => {
@@ -3148,16 +3062,18 @@ handleDesktopIpc("desktop:stop-workflow-step", async () => {
     return stopActiveRun();
 });
 
-app.whenReady().then(() => {
-    migratePlaintextSecretsIfNeeded();
-    createMainWindow();
-
-    app.on("activate", () => {
-        if (BrowserWindow.getAllWindows().length === 0) {
-            createMainWindow();
-        }
+if (!app.requestSingleInstanceLock()) {
+    app.quit();
+} else {
+    app.whenReady().then(() => {
+        createMainWindow();
+        app.on("activate", () => {
+            if (BrowserWindow.getAllWindows().length === 0) {
+                createMainWindow();
+            }
+        });
     });
-});
+}
 
 app.on("window-all-closed", () => {
     if (process.platform !== "darwin") {
