@@ -1897,14 +1897,9 @@ function updateSessionStatusBadge(result) {
         return;
     }
 
-    if (result.valid && result.partial) {
-        elements.sessionStatus.classList.add("session-status-warn");
-        elements.sessionStatus.textContent = `Session: partial — ${result.message || "needs JWT or publishable key"}`;
-        return;
-    }
-
-    elements.sessionStatus.classList.add("session-status-bad");
-    elements.sessionStatus.textContent = `Session: invalid — ${result.message || "sign in again"}`;
+    const blocked = result.expired || ["account-mismatch", "authorization-required", "denied"].includes(result.reason);
+    elements.sessionStatus.classList.add(blocked ? "session-status-bad" : "session-status-warn");
+    elements.sessionStatus.textContent = result.message || "Shop verification is unavailable.";
 }
 
 async function checkMmfSessionFromUi(silent = false) {
@@ -2003,6 +1998,9 @@ function applyCredentialStatus(status) {
     const changed = managedSession.revision !== undefined && status?.revision !== managedSession.revision;
     managedSession = status || {};
     if (changed) {
+        cancelAutoBatch();
+        activeBatchPlan = null;
+        sessionPipelineCompletedIds.clear();
         modelIdCatalogCache = [];
         batchProgressState = sanitizeBatchProgressState();
         setModelIdEntriesFromText("");
@@ -3977,7 +3975,10 @@ async function runAutoBatches() {
             appendRunLog(`[auto] Batch ${completedBatches} finished. Waiting ${minutes} minute(s).`);
             const waited = await waitWithCountdown(minutes * 60);
             if (!waited || autoBatchCancelled) {
-                setAutoBatchStatus(`Stopped by you after ${completedBatches} batch(es).`, "warn");
+                const message = sessionRevision === managedSession.revision
+                    ? `Stopped after ${completedBatches} batch(es).`
+                    : "Automatic batching stopped because the active session changed.";
+                setAutoBatchStatus(message, "warn");
                 break;
             }
         }
