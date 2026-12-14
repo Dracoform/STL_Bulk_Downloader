@@ -1,7 +1,96 @@
 const { BrowserWindow, session } = require("electron");
 const { scopedCookieHeader, SESSION_COOKIE_NAMES } = require("./mmf-request-policy");
 
-const MMF_PARTITION = "mmf-auth";
+// ---------------------------------------------------------------------------
+// Controlled diagnostic variants (opt-in, one per run, for live testing only).
+// Each flag re-enables exactly ONE pre-2.0.14-hardening behavior so a live
+// session can identify which restriction breaks legitimate MMF auth. They are
+// off by default and do not weaken filesystem, download-integrity or
+// credential-storage controls.
+//   MMF_AUTH_DIAG_MAINWORLD_JWT=1      read the JWT in the page's main world
+//                                      (baseline mechanism) in addition to the
+//                                      isolated world
+//   MMF_AUTH_DIAG_GLOBAL_PK=1          capture the publishable key globally
+//                                      (no window binding, no main-frame-only
+//                                      check, no clearing on navigation)
+//   MMF_AUTH_DIAG_ALLOW_NAV=1          disable the strict single-origin
+//                                      navigation gate for auth windows
+//   MMF_AUTH_DIAG_PERSIST_PARTITION=1  use the baseline persistent partition
+//                                      instead of the ephemeral one
+// ---------------------------------------------------------------------------
+function diagFlag(name) {
+    if (globalThis.__mmfAuthOverrides && globalThis.__mmfAuthOverrides[name] === true) {
+        return true;
+    }
+    return typeof process !== "undefined" && process.env?.[`MMF_AUTH_DIAG_${name.replace(/([A-Z])/g, "_$1").toUpperCase()}`] === "1";
+}
+
+const DIAG_VARIANTS = {
+    mainWorldJwt: diagFlag("mainWorldJwt"),
+    globalPk: diagFlag("globalPk"),
+    allowAnyNavigation: diagFlag("allowAnyNavigation"),
+    persistPartition: diagFlag("persistPartition")
+};
+
+const MMF_PARTITION = DIAG_VARIANTS.persistPartition ? "persist:mmf-auth" : "mmf-auth";
+
+// Sanitized auth event log: origins and reason codes only. Never credentials,
+// query strings, signed URLs, or token values.
+const authLog = [];
+const AUTH_LOG_LIMIT = 40;
+
+function originOnly(url) {
+    if (typeof url !== "string" || !url) {
+        return "";
+    }
+    try {
+        return new URL(url).origin;
+    } catch (_error) {
+        return "invalid-url";
+    }
+}
+
+function navigationRejectReason(url) {
+    if (typeof url !== "string") {
+        return "invalid-url";
+    }
+    try {
+        const parsed = new URL(url);
+        if (parsed.protocol !== "https:") {
+            return "insecure-scheme";
+        }
+        if (parsed.username || parsed.password) {
+            return "embedded-credentials";
+        }
+        if (parsed.origin !== MMF_ORIGIN) {
+            return "origin-mismatch";
+        }
+        return "allowed";
+    } catch (_error) {
+        return "invalid-url";
+    }
+}
+
+function recordAuthEvent(kind, reason, url, extra = {}) {
+    authLog.push({
+        at: new Date().toISOString().slice(11, 23),
+        kind,
+        reason,
+        origin: originOnly(url),
+        ...extra
+    });
+    if (authLog.length > AUTH_LOG_LIMIT) {
+        authLog.splice(0, authLog.length - AUTH_LOG_LIMIT);
+    }
+}
+
+function getMmfAuthDiagnostics() {
+    return {
+        variants: { ...DIAG_VARIANTS },
+        log: authLog.slice()
+    };
+}
+
 const MMF_ORIGIN = "https://www.myminifactory.com";
 const MMF_HOME_URL = "https://www.myminifactory.com/";
 const MMF_LOGIN_URL = "https://www.myminifactory.com/login";
@@ -12,6 +101,7 @@ const SCOPED_DOMAINS = new Set(["www.myminifactory.com", ".www.myminifactory.com
 let loginWindow = null;
 let authGeneration = 0;
 let cookieRevision = 0;
+let globalCapturedPublishableKey = "";
 const authWindows = new Set();
 const allowedAuthContents = new Map();
 const capturedPublishableKeys = new Map();
@@ -50,15 +140,25 @@ function createMmfWindow(options) {
             sandbox: true
         }
     });
-    const check = (event, legacyUrl) => {
-        if (!isMmfPage(event.url ?? legacyUrl)) {
+    const check = (event, legacyUrl, kind) => {
+        const url = event.url ?? legacyUrl;
+        const reason = navigationRejectReason(url);
+        if (DIAG_VARIANTS.allowAnyNavigation) {
+            recordAuthEvent(kind, reason === "allowed" ? "allowed-gate-disabled" : "allowed-gate-disabled", url);
+            return;
+        }
+        recordAuthEvent(kind, reason, url);
+        if (reason !== "allowed") {
             event.preventDefault();
         }
     };
-    window.webContents.on("will-navigate", check);
-    window.webContents.on("will-frame-navigate", check);
-    window.webContents.on("will-redirect", check);
-    window.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    window.webContents.on("will-navigate", (event, legacyUrl) => check(event, legacyUrl, "main-navigation"));
+    window.webContents.on("will-frame-navigate", (event, legacyUrl) => check(event, legacyUrl, "frame-navigation"));
+    window.webContents.on("will-redirect", (event, legacyUrl) => check(event, legacyUrl, "redirect"));
+    window.webContents.setWindowOpenHandler((details) => {
+        recordAuthEvent("popup", "denied", details?.url);
+        return { action: "deny" };
+    });
     authWindows.add(window);
     const { webContents } = window;
     allowedAuthContents.set(webContents.id, webContents);
@@ -66,6 +166,10 @@ function createMmfWindow(options) {
     webContents.on("did-start-navigation", (_event, _url, _inPlace, isMainFrame) => {
         if (isMainFrame === false) return;
         navigationRevisions.set(webContents, navigationRevisions.get(webContents) + 1);
+        if (DIAG_VARIANTS.globalPk) {
+            recordAuthEvent("api-key", "kept-across-navigation", webContents.getURL());
+            return;
+        }
         capturedPublishableKeys.delete(webContents.id);
     });
     window.once("closed", () => {
@@ -94,11 +198,24 @@ function ensurePublishableKeyCapture() {
             const contents = allowedAuthContents.get(details.webContentsId);
             const key = Object.entries(headers).find(([name]) => name.toLowerCase() === "x-publishable-api-key")?.[1];
 
-            if (contents && !contents.isDestroyed() && isMmfPage(contents.getURL())
-                && (!contents.mainFrame || details.frame === contents.mainFrame)
-                && typeof details.url === "string" && details.url.startsWith(`https://${SHOP_MANAGER_HOST}/`)
-                && typeof key === "string" && key) {
+            if (DIAG_VARIANTS.globalPk && typeof key === "string" && key) {
+                globalCapturedPublishableKey = key;
+                recordAuthEvent("api-key", "captured-global", details.url, { bound: false });
+            } else if (!contents) {
+                recordAuthEvent("api-key", "no-window", details.url, { bound: false });
+            } else if (contents.isDestroyed()) {
+                recordAuthEvent("api-key", "window-destroyed", details.url);
+            } else if (!isMmfPage(contents.getURL())) {
+                recordAuthEvent("api-key", "page-origin-mismatch", details.url, { pageOrigin: originOnly(contents.getURL()) });
+            } else if (contents.mainFrame && details.frame !== contents.mainFrame) {
+                recordAuthEvent("api-key", "not-main-frame", details.url);
+            } else if (!(typeof details.url === "string" && details.url.startsWith(`https://${SHOP_MANAGER_HOST}/`))) {
+                recordAuthEvent("api-key", "unexpected-host", details.url);
+            } else if (!(typeof key === "string" && key)) {
+                recordAuthEvent("api-key", "missing-header", details.url);
+            } else {
                 capturedPublishableKeys.set(contents.id, key);
+                recordAuthEvent("api-key", "captured", details.url, { bound: true });
             }
 
             callback({ requestHeaders: headers });
@@ -135,31 +252,71 @@ function profileUrlForUsername(account) {
     return `${MMF_ORIGIN}/users/${encodeURIComponent(username)}`;
 }
 
+function jwtReadScript() {
+    return `(() => {
+        if (location.protocol !== "https:" || location.origin !== ${JSON.stringify(MMF_ORIGIN)}) {
+            return "null";
+        }
+        return JSON.stringify({ medusaJwt: localStorage.getItem("medusa_auth_token") || "" });
+    })()`;
+}
+
 async function readLocalStorageSnapshot(webContents) {
-    if (!webContents || webContents.isDestroyed()) return null;
+    if (!webContents || webContents.isDestroyed()) {
+        recordAuthEvent("jwt-read", "window-destroyed", webContents?.getURL?.() ?? "");
+        return null;
+    }
 
     const initialUrl = webContents.getURL();
-    if (!isMmfPage(initialUrl)) return null;
+    if (!isMmfPage(initialUrl)) {
+        recordAuthEvent("jwt-read", "page-origin-mismatch", initialUrl, { pageOrigin: originOnly(initialUrl) });
+        return null;
+    }
     const revision = navigationRevisions.get(webContents);
     const isCurrent = () => !webContents.isDestroyed() && webContents.getURL() === initialUrl
         && navigationRevisions.get(webContents) === revision;
 
     try {
-        const raw = await webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: `(() => {
-            if (location.protocol !== "https:" || location.origin !== ${JSON.stringify(MMF_ORIGIN)}) {
-                return "null";
-            }
-            return JSON.stringify({ medusaJwt: localStorage.getItem("medusa_auth_token") || "" });
-        })()` }]);
-        if (!isCurrent()) return null;
+        const raw = await webContents.executeJavaScriptInIsolatedWorld(1001, [{ code: jwtReadScript() }]);
+        if (!isCurrent()) {
+            recordAuthEvent("jwt-read", "navigation-changed", initialUrl);
+            return null;
+        }
         const parsed = JSON.parse(raw);
-        if (!parsed) return null;
+        if (!parsed) {
+            recordAuthEvent("jwt-read", "origin-null-response", initialUrl);
+            return null;
+        }
+        const isolatedJwt = typeof parsed.medusaJwt === "string" ? parsed.medusaJwt.trim() : "";
+        recordAuthEvent("jwt-read", isolatedJwt ? "isolated-world-present" : "isolated-world-empty", initialUrl);
+
+        // Diagnostic variant: also read through the page's main world (the
+        // baseline mechanism) to isolate isolated-world storage visibility.
+        let mainWorldJwt = "";
+        if (DIAG_VARIANTS.mainWorldJwt) {
+            try {
+                const mainRaw = await webContents.executeJavaScript(jwtReadScript(), true);
+                if (!isCurrent()) {
+                    recordAuthEvent("jwt-read", "navigation-changed-main-world", initialUrl);
+                    return null;
+                }
+                const mainParsed = JSON.parse(mainRaw);
+                mainWorldJwt = typeof mainParsed?.medusaJwt === "string" ? mainParsed.medusaJwt.trim() : "";
+                recordAuthEvent("jwt-read", mainWorldJwt ? "main-world-present" : "main-world-empty", initialUrl);
+            } catch (error) {
+                recordAuthEvent("jwt-read", `main-world-error:${error?.name || "unknown"}`, initialUrl);
+            }
+        }
+
         return {
-            medusaJwt: typeof parsed.medusaJwt === "string" ? parsed.medusaJwt.trim() : "",
-            publishableKey: capturedPublishableKeys.get(webContents.id) || "",
+            medusaJwt: isolatedJwt || mainWorldJwt,
+            mainWorldJwt,
+            publishableKey: capturedPublishableKeys.get(webContents.id)
+                || (DIAG_VARIANTS.globalPk ? globalCapturedPublishableKey : ""),
             isCurrent
         };
-    } catch (_error) {
+    } catch (error) {
+        recordAuthEvent("jwt-read", `isolated-world-error:${error?.name || "unknown"}`, initialUrl);
         return null;
     }
 }
@@ -331,6 +488,7 @@ function closeMmfLoginWindow() {
 async function clearMmfBrowserSession() {
     authGeneration++;
     capturedPublishableKeys.clear();
+    globalCapturedPublishableKey = "";
     for (const window of authWindows) {
         if (!window.isDestroyed()) window.destroy();
     }
@@ -378,6 +536,8 @@ function failureResult(stage, message, extra = {}) {
             medusaPublishableKey: "",
             diagnostics: captureDiagnostics({ storage, pageInitialized, cookieNames })
         } : { diagnostics: captureDiagnostics({ storage: null, pageInitialized, cookieNames }) }),
+        authLog: getMmfAuthDiagnostics().log,
+        diagnosticVariants: getMmfAuthDiagnostics().variants,
         ...rest
     };
 }
@@ -467,12 +627,15 @@ async function captureMmfSession() {
         ok: true,
         cookie,
         medusaJwt: storage.medusaJwt,
+        mainWorldJwt: storage.mainWorldJwt || "",
         medusaPublishableKey: storage.publishableKey,
         hasMedusaJwt: Boolean(storage.medusaJwt),
         hasPublishableKey: Boolean(storage.publishableKey),
         cookieNames,
         capturedAt: new Date().toISOString(),
-        diagnostics: captureDiagnostics({ storage, pageInitialized: true, cookieNames })
+        diagnostics: captureDiagnostics({ storage, pageInitialized: true, cookieNames }),
+        authLog: getMmfAuthDiagnostics().log,
+        diagnosticVariants: getMmfAuthDiagnostics().variants
     };
 }
 
@@ -492,6 +655,7 @@ module.exports = {
     clearMmfBrowserSession,
     probeMmfSessionCookies,
     getMmfSession,
+    getMmfAuthDiagnostics,
     buildCookieHeader,
     getAllMmfCookies
 };

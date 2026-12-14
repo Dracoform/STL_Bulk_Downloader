@@ -2655,8 +2655,20 @@ function showAuthDiagnostics(session) {
         return;
     }
 
+    const lines = [`Authentication diagnostics — ${formatAuthDiagnostics(session)}`];
+    const variants = session.diagnosticVariants || {};
+    const activeVariants = Object.entries(variants).filter(([, enabled]) => enabled).map(([name]) => name);
+    if (activeVariants.length > 0) {
+        lines.push(`Diagnostic variants active: ${activeVariants.join(", ")}`);
+    }
+    if (Array.isArray(session.authLog) && session.authLog.length > 0) {
+        for (const entry of session.authLog.slice(-8)) {
+            lines.push(`${entry.kind}: ${entry.reason}${entry.origin ? ` @ ${entry.origin}` : ""}`);
+        }
+    }
+
     elements.authDiagnostics.hidden = false;
-    elements.authDiagnostics.textContent = `Authentication diagnostics — ${formatAuthDiagnostics(session)}`;
+    elements.authDiagnostics.textContent = lines.join("\n");
 }
 
 async function captureMmfSessionFromUi() {

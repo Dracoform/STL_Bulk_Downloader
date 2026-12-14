@@ -2409,7 +2409,9 @@ handleDesktopIpc("desktop:capture-mmf-session", async () => {
         openedLoginWindow: Boolean(captured?.openedLoginWindow),
         message: captured?.message || "Session capture failed.",
         failedStage: captured?.failedStage || "unknown",
-        diagnostics: captured?.diagnostics || {}
+        diagnostics: captured?.diagnostics || {},
+        authLog: captured?.authLog || [],
+        diagnosticVariants: captured?.diagnosticVariants || {}
     };
 });
 

@@ -5,7 +5,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-function loadAuth({ capture, onLoad, cookies, legacyCacheFailure = false, overrides = {} } = {}) {
+function loadAuth({ capture, onLoad, cookies, legacyCacheFailure = false, overrides = {}, mainWorldCapture } = {}) {
     const windows = [];
     const partitions = [];
     const browserSession = {
@@ -35,6 +35,9 @@ function loadAuth({ capture, onLoad, cookies, legacyCacheFailure = false, overri
                 isDestroyed: () => Boolean(this.closed),
                 isLoading: () => false,
                 setWindowOpenHandler: (handler) => { this.openHandler = handler; },
+                executeJavaScript: async (code) => mainWorldCapture
+                    ? mainWorldCapture(this.webContents, code)
+                    : JSON.stringify({ medusaJwt: "" }),
                 executeJavaScriptInIsolatedWorld: async (_world, [{ code }]) => capture
                     ? capture(this.webContents, code, browserSession) : JSON.stringify({ medusaJwt: "fixture-jwt", username: "fixture-user" })
             });
@@ -211,6 +214,96 @@ test("capture retries the JWT read while the page stays stable", async () => {
     assert.equal(second.diagnostics.jwtPresent, true);
     assert.equal(second.diagnostics.publishableKeyPresent, true);
     assert.equal(second.diagnostics.cookiesPresent, true);
+});
+
+test("navigation, popup and api-key decisions are logged with origins and reasons only", async () => {
+    const { auth, windows, browserSession } = loadAuth();
+    await auth.openMmfLoginWindow("", { forceLogin: true });
+    const window = windows[0];
+
+    window.webContents.emit("will-navigate", { url: "https://example.invalid/path?token=SECRET", preventDefault: () => {} });
+    window.webContents.emit("will-redirect", { url: "http://www.myminifactory.com/?sig=SECRET", preventDefault: () => {} });
+    window.webContents.emit("will-frame-navigate", { url: "https://www.myminifactory.com/users/x?q=SECRET", preventDefault: () => {} });
+    window.openHandler({ url: "https://example.invalid/download?a=SECRET" });
+
+    const result = await auth.captureMmfSession();
+    const text = JSON.stringify(result);
+    assert.doesNotMatch(text, /SECRET|[?&](token|sig|q)=/);
+    const reasons = result.authLog.map((entry) => `${entry.kind}:${entry.reason}:${entry.origin}`);
+    assert.ok(reasons.some((entry) => entry === "main-navigation:origin-mismatch:https://example.invalid"));
+    assert.ok(reasons.some((entry) => entry === "redirect:insecure-scheme:http://www.myminifactory.com"));
+    assert.ok(reasons.some((entry) => entry.startsWith("frame-navigation:allowed:https://www.myminifactory.com")));
+    assert.ok(reasons.some((entry) => entry === "popup:denied:https://example.invalid"));
+
+    // API-key decision reasons, recorded against the bound window and an
+    // unbound one, must appear in a capture taken after the decisions.
+    browserSession.observe({
+        url: "https://api-shop-manager.myminifactory.com/store/customers/me",
+        webContentsId: window.webContents.id,
+        requestHeaders: {}
+    }, () => {});
+    browserSession.observe({
+        url: "https://api-shop-manager.myminifactory.com/store/customers/me",
+        webContentsId: window.webContents.id + 500,
+        requestHeaders: { "X-Publishable-Api-Key": "foreign-fixture" }
+    }, () => {});
+    const second = await auth.captureMmfSession();
+    assert.ok(second.authLog.some((entry) => entry.kind === "api-key" && entry.reason === "missing-header"));
+    assert.ok(second.authLog.some((entry) => entry.kind === "api-key" && entry.reason === "no-window"));
+});
+
+test("main-world JWT diagnostic variant isolates isolated-world storage visibility", async () => {
+    const { auth, windows } = loadAuth({
+        overrides: { mainWorldJwt: true, jwtReadAttempts: 1 },
+        capture: (wc, _code, session) => {
+            session.observe({
+                url: "https://api-shop-manager.myminifactory.com/store/customers/me",
+                webContentsId: wc.id,
+                requestHeaders: { "X-Publishable-Api-Key": "pk-fixture" }
+            }, () => {});
+            return JSON.stringify({ medusaJwt: "" });
+        },
+        mainWorldCapture: () => JSON.stringify({ medusaJwt: "main-world-fixture-jwt" })
+    });
+    const result = await auth.captureMmfSession();
+    assert.equal(result.ok, true);
+    assert.equal(result.medusaJwt, "main-world-fixture-jwt");
+    assert.equal(result.mainWorldJwt, "main-world-fixture-jwt");
+    assert.equal(result.diagnosticVariants.mainWorldJwt, true);
+    assert.ok(result.authLog.some((entry) => entry.reason === "isolated-world-empty"));
+    assert.ok(result.authLog.some((entry) => entry.reason === "main-world-present"));
+    // The main-world value must never leak into the sanitized event log.
+    assert.doesNotMatch(JSON.stringify(result.authLog), /main-world-fixture-jwt/);
+    assert.equal(windows[0].closed, true);
+});
+
+test("global publishable key variant captures without window binding", async () => {
+    const { auth, browserSession } = loadAuth({
+        overrides: { globalPk: true }
+    });
+    await auth.openMmfLoginWindow("", { forceLogin: true });
+    // A shop-manager request with no bound auth window still captures globally.
+    browserSession.observe({
+        url: "https://api-shop-manager.myminifactory.com/store/customers/me",
+        webContentsId: 999,
+        requestHeaders: { "X-Publishable-Api-Key": "global-fixture" }
+    }, () => {});
+    const result = await auth.captureMmfSession();
+    assert.equal(result.ok, true);
+    assert.equal(result.medusaPublishableKey, "global-fixture");
+    assert.ok(result.authLog.some((entry) => entry.reason === "captured-global"));
+});
+
+test("navigation gate variant records disabled decisions", async () => {
+    const { auth, windows } = loadAuth({ overrides: { allowAnyNavigation: true } });
+    await auth.openMmfLoginWindow("", { forceLogin: true });
+    const window = windows[0];
+    let prevented = false;
+    window.webContents.emit("will-navigate", { url: "https://example.invalid/", preventDefault: () => { prevented = true; } });
+    assert.equal(prevented, false);
+    const result = await auth.captureMmfSession();
+    assert.ok(result.authLog.some((entry) => entry.reason === "allowed-gate-disabled"));
+    assert.equal(result.diagnosticVariants.allowAnyNavigation, true);
 });
 
 test("reopening uses a verified account profile or falls back to the approved homepage", async () => {
