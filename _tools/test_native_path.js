@@ -31,9 +31,9 @@ test("wrapping quotes from pasted JSON or shell values are stripped", () => {
 });
 
 test("posix paths collapse duplicate separators but keep the leading one", () => {
-    assert.equal(normalizeNativePath("/home/user//models"), "/home/user/models");
-    assert.equal(normalizeNativePath("//share//x"), "//share/x");
-    assert.equal(normalizeNativePath("home/user"), "home/user");
+    assert.equal(normalizeNativePath("/home/user//models", { platform: "linux" }), "/home/user/models");
+    assert.equal(normalizeNativePath("//share//x", { platform: "linux" }), "//share/x");
+    assert.equal(normalizeNativePath("home/user", { platform: "linux" }), "home/user");
 });
 
 test("empty and whitespace input stays empty", () => {
