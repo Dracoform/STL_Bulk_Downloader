@@ -31,7 +31,7 @@ function assertCredentialShape(record) {
 
 const SESSION_PREFERENCE_KEYS = [
     "modelIdsText", "modelIdCatalog", "batchProgress", "manualRetryIdsText",
-    "mmfUsername", "mmfAccountId", "mmfIdentityConflict", "sessionCapturedAt"
+    "mmfUsername", "mmfAccountId", "mmfSessionBlock", "sessionCapturedAt"
 ];
 
 function credentialScope(credentials) {
@@ -291,8 +291,8 @@ function createDesktopCredentialStore({
         }
 
         try {
-            const snapshot = fs.readFileSync(legacyFile, "utf8");
-            const old = JSON.parse(snapshot);
+            const snapshot = fs.readFileSync(legacyFile);
+            const old = JSON.parse(snapshot.toString("utf8"));
             assertCredentialShape(old);
             const credentials = credentialsFrom(old);
             if (!Object.values(credentials).some(Boolean)) {
@@ -321,7 +321,8 @@ function createDesktopCredentialStore({
                 }
             }
             const verifySnapshot = () => {
-                if (fs.readFileSync(legacyFile, "utf8") !== snapshot) {
+                if (!fs.readFileSync(legacyFile).equals(snapshot) ||
+                    (!saved && readRecord(protectedFile)?.migration !== migration)) {
                     const error = new Error("Legacy settings changed");
                     error.code = "legacy-changed";
                     throw error;

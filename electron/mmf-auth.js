@@ -7,9 +7,11 @@ const MMF_HOME_URL = "https://www.myminifactory.com/";
 const MMF_LOGIN_URL = "https://www.myminifactory.com/login";
 const SHOP_MANAGER_HOST = "api-shop-manager.myminifactory.com";
 const PAGE_LOAD_TIMEOUT_MS = 45000;
+const SCOPED_DOMAINS = new Set(["www.myminifactory.com", ".www.myminifactory.com", ".myminifactory.com"]);
 
 let loginWindow = null;
 let authGeneration = 0;
+let cookieRevision = 0;
 const authWindows = new Set();
 const allowedAuthContents = new Map();
 const capturedPublishableKeys = new Map();
@@ -75,6 +77,9 @@ function ensurePublishableKeyCapture() {
     }
 
     mmfSession.__mmfPublishableCaptureInstalled = true;
+    mmfSession.cookies.on?.("changed", (_event, entry) => {
+        if (isScopedCookie(entry)) cookieRevision++;
+    });
     mmfSession.webRequest.onBeforeSendHeaders(
         { urls: [`https://${SHOP_MANAGER_HOST}/*`] },
         (details, callback) => {
@@ -83,6 +88,7 @@ function ensurePublishableKeyCapture() {
             const key = Object.entries(headers).find(([name]) => name.toLowerCase() === "x-publishable-api-key")?.[1];
 
             if (contents && !contents.isDestroyed() && isMmfPage(contents.getURL())
+                && (!contents.mainFrame || details.frame === contents.mainFrame)
                 && typeof details.url === "string" && details.url.startsWith(`https://${SHOP_MANAGER_HOST}/`)
                 && typeof key === "string" && key) {
                 capturedPublishableKeys.set(contents.id, key);
@@ -93,13 +99,16 @@ function ensurePublishableKeyCapture() {
     );
 }
 
+function isScopedCookie(entry) {
+    return entry?.secure && entry.path === "/" && SCOPED_DOMAINS.has(entry.domain)
+        && SESSION_COOKIE_NAMES.includes(entry.name);
+}
+
 async function getAllMmfCookies() {
     // All supported cookie-bearing API and download routes use this exact
     // first-party origin. Root cookies apply to every supported path.
     const allCookies = await getMmfSession().cookies.get({ url: MMF_HOME_URL, secure: true });
-    const allowedDomains = new Set(["www.myminifactory.com", ".www.myminifactory.com", ".myminifactory.com"]);
-    return allCookies.filter((entry) => entry?.secure && entry.path === "/"
-        && allowedDomains.has(entry.domain) && SESSION_COOKIE_NAMES.includes(entry.name)
+    return allCookies.filter((entry) => isScopedCookie(entry)
         && typeof entry.value === "string" && /^[^\s;,\x00-\x1f\x7f]+$/.test(entry.value));
 }
 
@@ -326,6 +335,7 @@ async function clearMmfBrowserSession() {
 async function captureMmfSession() {
     ensurePublishableKeyCapture();
     const generation = authGeneration;
+    const initialCookieRevision = cookieRevision;
     const mmfCookies = await getAllMmfCookies();
     if (generation !== authGeneration) {
         return { ok: false, message: "The browser session changed during capture." };
@@ -371,7 +381,10 @@ async function captureMmfSession() {
     }
 
     const storage = await readStableBrowserSession(cookie, generation);
-    if (!storage || generation !== authGeneration) {
+    if (generation !== authGeneration) {
+        return { ok: false, message: "The browser session changed during capture." };
+    }
+    if (!storage || initialCookieRevision !== cookieRevision) {
         return { ok: false, medusaJwt: "", message: "The browser session changed during capture." };
     }
 

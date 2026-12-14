@@ -1916,7 +1916,7 @@ async function checkMmfSessionFromUi(silent = false) {
     }
 
     try {
-        const result = await mmfDesktopApi.validateMmfSession();
+        const result = await mmfDesktopApi.validateMmfSession({ sessionRevision: managedSession.revision });
         if (result?.credentialStatus && result.credentialStatus.revision >= (managedSession.revision ?? 0)) {
             applyCredentialStatus(result.credentialStatus);
         }
@@ -3354,6 +3354,7 @@ function validateBeforeRun(stepKey) {
 
 async function startWorkflowStep(stepKey, label, options = {}) {
     const silent = options && options.silent === true;
+    const sessionRevision = options.sessionRevision ?? managedSession.revision;
     const configOverride = options && options.configOverride && typeof options.configOverride === "object"
         ? options.configOverride
         : {};
@@ -3378,6 +3379,9 @@ async function startWorkflowStep(stepKey, label, options = {}) {
         };
     }
 
+    if (sessionRevision !== managedSession.revision) {
+        return { accepted: false, message: "The active session changed. Start again from the current account." };
+    }
     const validationError = validateBeforeRun(stepKey);
     if (validationError) {
         if (!silent) {
@@ -3392,7 +3396,7 @@ async function startWorkflowStep(stepKey, label, options = {}) {
     const needsLiveSession = stepKey === "step1" || stepKey === "step2-test" || stepKey === "step2-full";
     if (needsLiveSession) {
         const sessionCheck = await checkMmfSessionFromUi(true);
-        if (sessionCheck && sessionCheck.expired) {
+        if (sessionCheck?.expired || sessionCheck?.reason === "account-mismatch") {
             const message = sessionCheck.message || "MMF session expired. Capture a fresh session.";
             if (!silent) {
                 setRunStatus(message, "bad");
@@ -3415,7 +3419,8 @@ async function startWorkflowStep(stepKey, label, options = {}) {
             stepKey,
             config: {
                 ...collectExecutionConfig(),
-                ...configOverride
+                ...configOverride,
+                sessionRevision
             }
         });
 
@@ -3576,7 +3581,8 @@ function recoverInterruptedBatchState() {
     scheduleSettingsSave();
 }
 
-async function executePipeline() {
+async function executePipeline(sessionRevision = managedSession.revision) {
+    if (sessionRevision !== managedSession.revision) return;
     if (!mmfDesktopApi || !mmfDesktopApi.startWorkflowStep) {
         setRunStatus("Desktop execution is unavailable in browser mode.", "bad");
         return;
@@ -3625,7 +3631,7 @@ async function executePipeline() {
     setRunStatus("Pipeline started.", "ok");
 
     const preSession = await checkMmfSessionFromUi(true);
-    if (preSession && preSession.expired) {
+    if (sessionRevision !== managedSession.revision || preSession?.expired || preSession?.reason === "account-mismatch") {
         appendRunLog("[pipeline] Session expired before start. Capture a fresh session.", "stderr");
         setRunStatus("Pipeline blocked: MMF session expired.", "bad");
         finalizeBatchPipelineFailure("Session expired before pipeline start.", "failed");
@@ -3649,7 +3655,7 @@ async function executePipeline() {
                 setPipelineProgressPhase(
                     "step2-test",
                     "Step 2 test run",
-                    "Validating cookie with a single test download…"
+                    "Checking a single test download…"
                 );
             } else if (step.key === "step2-full") {
                 setPipelineProgressPhase(
@@ -3661,6 +3667,7 @@ async function executePipeline() {
 
             const startResult = await startWorkflowStep(step.key, step.label, {
                 silent: true,
+                sessionRevision,
                 configOverride: {
                     modelIdsText: batchPlan.ids.join("\n")
                 }
@@ -3685,6 +3692,10 @@ async function executePipeline() {
                 return;
             }
 
+            if (sessionRevision !== managedSession.revision) {
+                finalizeBatchPipelineFailure("The active session changed.", "interrupted");
+                return;
+            }
             if (outcome.type === "completed" && outcome.success) {
                 appendRunLog(`[pipeline] ${step.label} completed successfully.`);
 
@@ -3911,9 +3922,10 @@ async function runAutoBatches() {
     autoBatchRunning = true;
     autoBatchCancelled = false;
     let completedBatches = 0;
+    const sessionRevision = managedSession.revision;
 
     try {
-        while (!autoBatchCancelled) {
+        while (!autoBatchCancelled && sessionRevision === managedSession.revision) {
             const pending = getPendingModelIds();
             if (pending.length === 0) {
                 setAutoBatchStatus(
@@ -3937,7 +3949,7 @@ async function runAutoBatches() {
                 `Batch ${completedBatches + 1} running. ${pending.length} model(s) pending.`,
                 "ok"
             );
-            await executePipeline();
+            await executePipeline(sessionRevision);
             completedBatches += 1;
 
             // Never carry on past a failure: a bad session or a disk problem
@@ -4292,6 +4304,7 @@ if (elements.clearSessionBtn) {
                 ? " Ignored legacy settings remain on disk." : "";
             if (!result.ok) {
                 const pending = [
+                    result.workflowStopped === false && "workflow termination",
                     result.stores?.protected === false && (result.credentialStatus?.remembered === "unreadable"
                         ? "unreadable protected storage" : "protected session"),
                     result.stores?.browser && (!result.stores.browser.cache || !result.stores.browser.storage) && "browser session",

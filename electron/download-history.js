@@ -52,14 +52,18 @@ function createDownloadHistory(folderGrants) {
         try {
             const { ids: previous, legacyIds } = readDownloadLedger(loc);
             const ids = [...new Set([...previous, ...incoming])].sort((a, b) => a - b);
-            fs.mkdirSync(loc.dir, { recursive: true, mode: 0o700 });
-            writePrivateRecord(folderGrants.requirePath(loc.file, { kind: "file", missing: true }).path, {
+            const updated = {
                 version: 1,
                 creator: loc.stem,
                 updated: new Date().toISOString(),
                 ids,
                 legacyIds
-            });
+            };
+            if (Buffer.byteLength(JSON.stringify(updated, null, 2)) > MAX_LEDGER_BYTES) {
+                throw new Error("Updated download history exceeds its read limit.");
+            }
+            fs.mkdirSync(loc.dir, { recursive: true, mode: 0o700 });
+            writePrivateRecord(folderGrants.requirePath(loc.file, { kind: "file", missing: true }).path, updated);
             return { ok: true, total: ids.length, added: ids.length - new Set(previous).size };
         } catch (_error) {
             return { ok: false, message: "Download history could not be read or saved." };

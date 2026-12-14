@@ -4,6 +4,12 @@ function sessionResult(reason, message, properties = {}) {
     return { ok: true, valid: false, reason, message, ...properties };
 }
 
+function rejectedBearerToken(challenge) {
+    if (typeof challenge !== "string" || !/^Bearer[ \t]+/i.test(challenge)) return false;
+    const attributes = challenge.replace(/^Bearer[ \t]+/i, "").match(/(?:[^",]+|"(?:[^"\\]|\\.)*")+/g) || [];
+    return attributes.some((attribute) => /^\s*error[ \t]*=[ \t]*"invalid_token"\s*$/i.test(attribute));
+}
+
 function classifyAccountCheck(response, expectedAccount) {
     const status = response?.statusCode;
     if (response?.headers?.["cf-mitigated"] === "challenge") {
@@ -11,7 +17,7 @@ function classifyAccountCheck(response, expectedAccount) {
     }
     if (status === 401) {
         const challenge = response.headers?.["www-authenticate"];
-        if (typeof challenge === "string" && /^Bearer\b/i.test(challenge) && /(?:^Bearer[ 	]+|,[ 	]*)error[ 	]*=[ 	]*"invalid_token"(?=[ 	]*(?:,|$))/i.test(challenge)) {
+        if (rejectedBearerToken(challenge)) {
             return sessionResult("token-expired", "The account token was explicitly rejected. Capture a fresh session.", { expired: true });
         }
         return sessionResult("authorization-required", "The account check requires authorization. Capture a fresh session.");

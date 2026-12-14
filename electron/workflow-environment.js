@@ -1,3 +1,5 @@
+const { posix, win32 } = require("node:path");
+
 const commonVariables = [
     "PATH", "HOME", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_NUMERIC",
     "LC_COLLATE", "LC_TIME", "TMPDIR", "TMP", "TEMP", "TZ"
@@ -36,6 +38,12 @@ function buildWorkflowEnvironment(step, ambient, configured = {}, platform = pro
         if (Object.hasOwn(configured, name) && typeof configured[name] === "string") {
             environment[name] = configured[name];
         }
+    }
+    if (environment.PATH !== undefined) {
+        const { delimiter, isAbsolute } = isWindows ? win32 : posix;
+        environment.PATH = environment.PATH.split(delimiter).filter((entry) =>
+            isAbsolute(entry) && (!isWindows || /^[A-Za-z]:[\/\\]/.test(entry.trim()))
+        ).join(delimiter);
     }
     return environment;
 }

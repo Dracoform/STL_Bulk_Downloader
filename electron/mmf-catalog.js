@@ -600,7 +600,7 @@ async function resolveOwnCatalog({
     catalogLoadMode,
     creatorIdFilter,
     expectedMmfId,
-    bindProfile,
+    checkAccount,
     rateLimits,
     onProgress
 }) {
@@ -631,6 +631,11 @@ async function resolveOwnCatalog({
         }
     });
 
+    const accountCheck = checkAccount?.(meResponse);
+    if (accountCheck && !accountCheck.valid) {
+        return { ok: false, message: accountCheck.message };
+    }
+
     if (meResponse.statusCode !== 200 || meResponse.truncated || !meResponse.json || typeof meResponse.json !== "object") {
         return {
             ok: false,
@@ -646,7 +651,7 @@ async function resolveOwnCatalog({
         };
     }
 
-    if ((expectedMmfId && profile.mmfId !== expectedMmfId) || bindProfile?.(profile) === false) {
+    if (expectedMmfId && profile.mmfId !== expectedMmfId) {
         return { ok: false, message: "The verified account changed. Capture a fresh session before continuing." };
     }
 

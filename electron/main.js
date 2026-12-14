@@ -6,10 +6,11 @@ const { createDesktopIpcRegistrar, protectDesktopNavigation } = require("./deskt
 const fs = require("fs");
 const https = require("https");
 const { classifyAccountCheck, sessionResult } = require("./session-check");
+const { createMmfJsonTransport } = require("./mmf-json-transport");
 const { createWorkflowLogFilter } = require("./workflow-diagnostics");
 const { createFolderGrants } = require("./folder-grants");
 const { createDownloadHistory } = require("./download-history");
-const { publicLookup } = require("./mmf-public-network");
+const { stopProcessGroup, waitForProcessClose } = require("./workflow-process");
 const { buildWorkflowEnvironment, writeWorkflowCredential } = require("./workflow-environment");
 const { spawn, spawnSync } = require("child_process");
 const {
@@ -31,8 +32,9 @@ let activeRun = null;
 let runCounter = 0;
 let sessionRevision = 0;
 let logoutInProgress = false;
-let identityConflict = false;
+let sessionBlockReason = "";
 const sessionWork = createSessionWork();
+const requestJson = createMmfJsonTransport(https);
 const folderGrants = createFolderGrants();
 const downloadHistory = createDownloadHistory(folderGrants);
 const MODEL_JSON_MAX_BYTES = 16 * 1024 * 1024;
@@ -81,7 +83,7 @@ const DEFAULT_SETTINGS = {
     modelIdCatalog: [],
     mmfUsername: "",
     mmfAccountId: "",
-    mmfIdentityConflict: false,
+    mmfSessionBlock: "",
     sessionCapturedAt: "",
     downloadRoot: "",
     downloadRootHistory: [],
@@ -166,7 +168,7 @@ function sanitizeSettings(raw) {
         mmfUsername: typeof source.mmfUsername === "string" ? source.mmfUsername.trim() : DEFAULT_SETTINGS.mmfUsername,
         mmfAccountId: typeof source.mmfAccountId === "string" && /^\d+$/.test(source.mmfAccountId)
             ? source.mmfAccountId : "",
-        mmfIdentityConflict: source.mmfIdentityConflict === true,
+        mmfSessionBlock: ["account-mismatch", "token-expired"].includes(source.mmfSessionBlock) ? source.mmfSessionBlock : "",
         sessionCapturedAt: typeof source.sessionCapturedAt === "string"
             ? source.sessionCapturedAt.trim()
             : DEFAULT_SETTINGS.sessionCapturedAt,
@@ -380,10 +382,9 @@ const desktopCredentials = createDesktopCredentialStore({
     safeStorage
 });
 
-function loadPreferencesFromDisk() {
+function loadPreferencesFromDisk(scope = credentialScope(desktopCredentials.getSession())) {
     try {
         const raw = desktopCredentials.getPreferences();
-        const scope = credentialScope(desktopCredentials.getSession());
         return withoutSecrets(sanitizeSettings(scopePreferences(raw, DEFAULT_SETTINGS, scope)));
     } catch (_error) {
         return withoutSecrets(DEFAULT_SETTINGS);
@@ -396,21 +397,32 @@ function loadSettingsFromDisk() {
 
 function saveSettingsToDisk(partialSettings, credentials = desktopCredentials.getSession()) {
     const scope = credentialScope(credentials);
-    const raw = desktopCredentials.getPreferences();
+    const base = loadPreferencesFromDisk(scope);
     const merged = withoutSecrets(sanitizeSettings({
-        ...scopePreferences(raw, DEFAULT_SETTINGS, scope),
+        ...base,
         ...(partialSettings && typeof partialSettings === "object" ? partialSettings : {})
     }));
     desktopCredentials.savePreferences({ ...merged, catalogScope: scope });
     return merged;
 }
 
-function hasIdentityConflict() {
-    return identityConflict || loadPreferencesFromDisk().mmfIdentityConflict;
+function sessionBlockedReason() {
+    return sessionBlockReason || loadPreferencesFromDisk().mmfSessionBlock;
+}
+
+function blockSession(reason) {
+    sessionBlockReason = reason;
+    invalidateSessionWork();
+    if (activeRun) stopActiveRun();
+    try {
+        saveSettingsToDisk({ mmfSessionBlock: reason });
+    } catch (_error) {
+        // Keep this revision blocked even if the preference store is unavailable.
+    }
 }
 
 function currentCredentialStatus() {
-    return { ...desktopCredentials.status(), revision: sessionRevision, identityConflict: hasIdentityConflict() };
+    return { ...desktopCredentials.status(), revision: sessionRevision, blockedReason: sessionBlockedReason() };
 }
 
 function invalidateSessionWork() {
@@ -420,12 +432,13 @@ function invalidateSessionWork() {
 
 function replaceDesktopSession(credentials, capturedAt) {
     const previousScope = credentialScope(desktopCredentials.getSession());
-    if (credentialScope(credentials) === previousScope && hasIdentityConflict()) {
-        return { ok: false, code: "account-mismatch", credentialStatus: currentCredentialStatus() };
+    const blockedReason = sessionBlockedReason();
+    if (credentialScope(credentials) === previousScope && blockedReason) {
+        return { ok: false, code: blockedReason, credentialStatus: currentCredentialStatus() };
     }
     saveSettingsToDisk({ sessionCapturedAt: capturedAt || new Date().toISOString() }, credentials);
     desktopCredentials.setSession(credentials);
-    identityConflict = false;
+    sessionBlockReason = "";
     invalidateSessionWork();
     return { ok: true, credentialStatus: currentCredentialStatus() };
 }
@@ -437,14 +450,7 @@ function staleSession(revision) {
 function bindShopProfile(profile) {
     const expected = loadPreferencesFromDisk().mmfAccountId;
     if (expected && expected !== profile.mmfId) {
-        identityConflict = true;
-        invalidateSessionWork();
-        if (activeRun) stopActiveRun();
-        try {
-            saveSettingsToDisk({ mmfIdentityConflict: true });
-        } catch (_error) {
-            // The session remains blocked in this process if the disk is unavailable.
-        }
+        blockSession("account-mismatch");
         return false;
     }
     if (!expected) {
@@ -461,10 +467,20 @@ function getRateLimitEnv() {
     };
 }
 
+function authorizeShopResponse(response) {
+    const result = classifyAccountCheck(response);
+    if (result.expired) blockSession(result.reason);
+    if (result.valid && !bindShopProfile(extractMmfCustomerProfile(response.json))) {
+        return sessionResult("account-mismatch", "The verified account changed. Capture a fresh session.");
+    }
+    return result;
+}
+
 async function validateStoredMmfSession(signal) {
     const revision = sessionRevision;
     if (logoutInProgress) return sessionResult("stale", "Local session clearing is in progress.");
-    if (hasIdentityConflict()) return sessionResult("account-mismatch", "The verified account changed. Capture a fresh session.");
+    const blockedReason = sessionBlockedReason();
+    if (blockedReason) return sessionResult(blockedReason, "Capture a fresh session.", { expired: blockedReason === "token-expired" });
     const saved = loadSettingsFromDisk();
     const cookie = scopedCookieHeader(saved.cookie);
     const medusaJwt = normalizeMedusaJwt(saved.medusaJwt);
@@ -490,11 +506,7 @@ async function validateStoredMmfSession(signal) {
         if (staleSession(revision)) {
             return sessionResult("stale", "The session changed during verification.");
         }
-        const result = classifyAccountCheck(response);
-        if (result.valid && !bindShopProfile(extractMmfCustomerProfile(response.json))) {
-            return sessionResult("account-mismatch", "The verified account changed. Capture a fresh session.");
-        }
-        return { ...result, sessionCapturedAt: saved.sessionCapturedAt };
+        return { ...authorizeShopResponse(response), sessionCapturedAt: saved.sessionCapturedAt };
     } catch (_error) {
         return staleSession(revision) ? sessionResult("stale", "The session changed during verification.")
             : sessionResult("unknown", "The account check could not be completed.");
@@ -505,6 +517,7 @@ function runCommand(executable, args, timeoutMs = 20000) {
     try {
         const result = spawnSync(executable, args, {
             encoding: "utf8",
+            env: buildWorkflowEnvironment("probe", process.env, {}, process.platform),
             windowsHide: true,
             timeout: timeoutMs
         });
@@ -909,9 +922,7 @@ function checkPowerShell() {
         };
     }
 
-    const versionArgs = isWindows
-        ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "$PSVersionTable.PSVersion.ToString()"]
-        : ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"];
+    const versionArgs = ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"];
     const versionResult = runCommand(commandPath, versionArgs);
 
     return {
@@ -979,7 +990,6 @@ function checkZipPackaging() {
 
 function getDependencySummary() {
     const bash = checkBash();
-    const curl = checkSimpleCommand("curl", ["--version"]);
     const jq = checkJq();
     const zipPackaging = checkZipPackaging();
     const powerShell = checkPowerShell();
@@ -998,15 +1008,6 @@ function getDependencySummary() {
             version: bash.version,
             path: bash.path,
             packageId: isWindows ? "Git.Git" : "bash"
-        },
-        {
-            key: "curl",
-            displayName: "curl",
-            required: true,
-            installed: curl.installed,
-            version: curl.version,
-            path: curl.path,
-            packageId: isWindows ? "cURL.cURL" : "curl"
         },
         {
             key: "jq",
@@ -1699,63 +1700,10 @@ function parseBoolean(value, fallback = false) {
     return fallback;
 }
 
-function requestJson(url, options, signal) {
-    signal.throwIfAborted();
-    const { headers, method, timeoutMs = 25000, maxResponseBytes = 2_000_000 } = options;
-
-    return new Promise((resolve, reject) => {
-        let response;
-        const finish = (error, value) => {
-            signal.removeEventListener("abort", cancel);
-            if (error) reject(error);
-            else resolve(value);
-        };
-        const cancel = () => {
-            response?.destroy();
-            req.destroy?.();
-            finish(signal.reason);
-        };
-
-        const req = https.request(url, {
-            method, headers, lookup: publicLookup, agent: false, rejectUnauthorized: true
-        }, (res) => {
-            response = res;
-            const chunks = [];
-            let received = 0;
-            let truncated = false;
-            res.on("data", (chunk) => {
-                if (truncated) return;
-                const bytes = Buffer.from(chunk);
-                received += bytes.length;
-                truncated = received > maxResponseBytes;
-                if (!truncated) chunks.push(bytes);
-            });
-            res.on("error", finish);
-            res.on("end", () => {
-                const text = truncated ? "" : Buffer.concat(chunks).toString("utf8");
-                let json = null;
-                try {
-                    json = JSON.parse(text);
-                } catch (_error) {
-                    // The caller handles malformed or truncated JSON.
-                }
-                finish(null, { statusCode: res.statusCode || 0, headers: res.headers || {}, text, json, truncated });
-            });
-        });
-
-        signal.addEventListener("abort", cancel, { once: true });
-        req.setTimeout(timeoutMs, () => {
-            req.destroy(new Error("MMF request timed out."));
-        });
-        req.on("error", finish);
-        req.end();
-    });
-}
-
 async function resolveOwnModelIds(rawConfig, signal) {
     const config = rawConfig && typeof rawConfig === "object" ? rawConfig : {};
     const revision = config.sessionRevision;
-    if (staleSession(revision) || hasIdentityConflict()) {
+    if (staleSession(revision) || sessionBlockedReason()) {
         return { ok: false, message: "The active session changed. Retry from the current account." };
     }
     const saved = loadSettingsFromDisk();
@@ -1800,9 +1748,9 @@ async function resolveOwnModelIds(rawConfig, signal) {
         const result = await resolveOwnCatalog({
             requestJson: (url, options) => requestJson(url, options, signal),
             sleep: (ms) => waitForSessionDelay(signal, ms, setTimeout, clearTimeout),
-            bindProfile: (profile) => {
+            checkAccount: (response) => {
                 signal.throwIfAborted();
-                return bindShopProfile(profile);
+                return authorizeShopResponse(response);
             },
             cookie,
             medusaJwt,
@@ -1866,9 +1814,7 @@ function getPowerShellExecutablePath() {
 }
 
 function getPowerShellFileArgs(scriptPath) {
-    return isWindows
-        ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath]
-        : ["-NoProfile", "-File", scriptPath];
+    return ["-NoProfile", "-File", scriptPath];
 }
 
 function ensureFileExists(filePath) {
@@ -1888,17 +1834,20 @@ function startProcessRun(plan) {
         cwd: plan.cwd,
         env: buildWorkflowEnvironment(plan.stepKey, process.env, plan.env),
         windowsHide: true,
-        shell: false
+        shell: false,
+        detached: !isWindows
     });
 
     const runRecord = {
         runId,
         child,
         stopRequested: false,
+        stopping: null,
         label: plan.label,
         commandLine: [plan.command, ...plan.args].join(" "),
         cwd: plan.cwd,
-        stepKey: plan.stepKey
+        stepKey: plan.stepKey,
+        closed: new Promise((resolve) => child.once("close", resolve))
     };
 
     activeRun = runRecord;
@@ -1925,32 +1874,21 @@ function startProcessRun(plan) {
         });
     });
 
+    function finishRun(code, signal) {
+        if (activeRun !== runRecord) return;
+        activeRun = null;
+        emitWorkflowState(runRecord.stopRequested
+            ? { type: "stopped", runId, code, signal }
+            : { type: "completed", runId, code, signal, success: code === 0 });
+    }
+
     child.on("close", (code, signal) => {
         stdout.end();
         stderr.end();
-        const wasStopped = runRecord.stopRequested;
-        if (activeRun && activeRun.runId === runId) {
-            activeRun = null;
-        }
-
-        if (wasStopped) {
-            emitWorkflowState({
-                type: "stopped",
-                runId,
-                code,
-                signal
-            });
-            return;
-        }
-
-        emitWorkflowState({
-            type: "completed",
-            runId,
-            code,
-            signal,
-            success: code === 0
-        });
+        runRecord.closeResult = { code, signal };
+        if (!runRecord.stopRequested) finishRun(code, signal);
     });
+    runRecord.finish = () => finishRun(runRecord.closeResult?.code, runRecord.closeResult?.signal);
 
     writeWorkflowCredential(child.stdin, plan.cookie);
 
@@ -2297,48 +2235,32 @@ function buildStepPlan(stepKey, rawConfig) {
 }
 
 function stopActiveRun() {
-    if (!activeRun) {
-        return {
-            stopped: false,
-            message: "No workflow step is currently running."
-        };
+    const run = activeRun;
+    if (!run?.child.pid) {
+        return { stopped: false, message: "No workflow process is running." };
     }
-
-    activeRun.stopRequested = true;
-    const runId = activeRun.runId;
-
-    if (isWindows) {
-        const killResult = runCommand("taskkill", ["/PID", String(activeRun.child.pid), "/T", "/F"], 10000);
-        if (!killResult.ok) {
+    const { runId, child } = run;
+    if (!run.stopping) {
+        run.stopRequested = true;
+        emitWorkflowState({ type: "stop-requested", runId });
+        run.stopping = Promise.resolve().then(async () => {
             try {
-                activeRun.child.kill();
+                const signaled = isWindows
+                    ? runCommand("taskkill", ["/PID", String(child.pid), "/T", "/F"], 10000).ok
+                    : await stopProcessGroup(child.pid);
+                if (signaled && await waitForProcessClose(run.closed)) {
+                    run.finish();
+                    return true;
+                }
             } catch (_error) {
-                return {
-                    stopped: false,
-                    message: "Failed to stop running process."
-                };
+                // Keep the run tracked until its termination can be confirmed.
             }
-        }
-    } else {
-        try {
-            activeRun.child.kill("SIGTERM");
-        } catch (_error) {
-            return {
-                stopped: false,
-                message: "Failed to stop running process."
-            };
-        }
+            run.stopping = null;
+            emitWorkflowState({ type: "error", runId, message: "Workflow termination could not be confirmed." });
+            return false;
+        });
     }
-
-    emitWorkflowState({
-        type: "stop-requested",
-        runId
-    });
-
-    return {
-        stopped: true,
-        runId
-    };
+    return { stopped: true, runId, completed: run.stopping };
 }
 
 const desktopPage = path.join(__dirname, "..", "gui", "index.html");
@@ -2405,7 +2327,7 @@ handleDesktopIpc("desktop:scan-downloaded-ids", async (_event, payload) => {
 });
 
 handleDesktopIpc("desktop:record-downloaded-ids", async (_event, payload) => {
-    if (logoutInProgress || hasIdentityConflict() || (payload?.sessionRevision !== undefined && staleSession(payload.sessionRevision))) {
+    if (logoutInProgress || sessionBlockedReason() || (payload?.sessionRevision !== undefined && staleSession(payload.sessionRevision))) {
         return { ok: false, code: "stale-session" };
     }
     return downloadHistory.recordDownloadedIds(payload, credentialScope(desktopCredentials.getSession()));
@@ -2439,7 +2361,7 @@ handleDesktopIpc("desktop:save-settings", async (_event, payload) => {
     if (staleSession(payload?.sessionRevision)) {
         return { ok: false, code: "stale-session" };
     }
-    const { mmfAccountId, mmfUsername, mmfIdentityConflict, sessionCapturedAt, ...preferences } = payload;
+    const { mmfAccountId, mmfUsername, mmfSessionBlock, sessionCapturedAt, ...preferences } = payload;
     return saveSettingsToDisk(preferences);
 });
 
@@ -2495,7 +2417,7 @@ handleDesktopIpc("desktop:change-credential-storage", async (_event, action) => 
     }
     const result = choice.apply(response === 1);
     if (result.ok && action === "migrate") {
-        identityConflict = false;
+        sessionBlockReason = "";
         invalidateSessionWork();
     }
     return { ...result, credentialStatus: currentCredentialStatus() };
@@ -2549,19 +2471,21 @@ handleDesktopIpc("desktop:open-mmf-login", async () => {
 });
 
 handleDesktopIpc("desktop:clear-mmf-browser-session", async () => {
-    if (activeRun || logoutInProgress) {
-        return { ok: false, message: "Stop any running workflow and wait for session clearing to finish.",
+    if (logoutInProgress) {
+        return { ok: false, message: "Wait for local session clearing to finish.",
             credentialStatus: currentCredentialStatus() };
     }
     logoutInProgress = true;
     const cancelled = invalidateSessionWork();
     try {
+        const workflow = activeRun ? (stopActiveRun().completed ?? false) : true;
         const local = desktopCredentials.clearSession();
-        const [browser] = await Promise.all([clearMmfBrowserSession(), cancelled]);
-        identityConflict = false;
+        const [browser, stopped] = await Promise.all([clearMmfBrowserSession(), workflow, cancelled]);
+        sessionBlockReason = "";
         const credentialStatus = currentCredentialStatus();
         return {
-            ok: browser.ok && local.ok,
+            ok: browser.ok && local.ok && stopped,
+            workflowStopped: stopped,
             stores: { memory: true, protected: local.ok, browser: browser.browser, legacyBrowser: browser.legacyBrowser,
                 legacy: credentialStatus.legacy },
             credentialStatus
@@ -2584,7 +2508,15 @@ handleDesktopIpc("desktop:capture-mmf-session", async () => {
         return { ok: false, message: "The active session changed during capture." };
     }
     if (captured?.ok) {
-        return replaceDesktopSession(captured, captured.capturedAt);
+        const credentials = {
+            cookie: scopedCookieHeader(captured.cookie),
+            medusaJwt: normalizeMedusaJwt(captured.medusaJwt),
+            medusaPublishableKey: normalizePublishableKey(captured.medusaPublishableKey)
+        };
+        if (!credentials.cookie || [credentials.medusaJwt, credentials.medusaPublishableKey].some((value) => /[\x00-\x20\x7f]/.test(value))) {
+            return { ok: false, message: "The browser returned invalid session fields. Capture a fresh session." };
+        }
+        return replaceDesktopSession(credentials, captured.capturedAt);
     }
     return {
         ok: false,
@@ -2593,7 +2525,10 @@ handleDesktopIpc("desktop:capture-mmf-session", async () => {
     };
 });
 
-handleDesktopIpc("desktop:validate-mmf-session", async () => {
+handleDesktopIpc("desktop:validate-mmf-session", async (_event, payload) => {
+    if (payload?.sessionRevision !== undefined && staleSession(payload.sessionRevision)) {
+        return { ...sessionResult("stale", "The session changed before verification."), credentialStatus: currentCredentialStatus() };
+    }
     const result = await sessionWork.run(validateStoredMmfSession);
     return { ...result, credentialStatus: currentCredentialStatus() };
 });
@@ -2606,7 +2541,7 @@ handleDesktopIpc("desktop:close-mmf-login", async () => {
 handleDesktopIpc("desktop:start-workflow-step", async (_event, payload) => {
     const stepKey = payload && typeof payload.stepKey === "string" ? payload.stepKey : "";
     const revision = payload?.config?.sessionRevision;
-    if (staleSession(revision) || hasIdentityConflict()) {
+    if (staleSession(revision) || sessionBlockedReason()) {
         return { accepted: false, message: "The active session changed. Retry from the current account." };
     }
     const permissionCheck = await ensureWorkflowPermissions(stepKey, payload ? payload.config : null);
@@ -2618,7 +2553,7 @@ handleDesktopIpc("desktop:start-workflow-step", async (_event, payload) => {
         };
     }
 
-    if (staleSession(revision) || hasIdentityConflict()) {
+    if (staleSession(revision) || sessionBlockedReason()) {
         return { accepted: false, message: "The active session changed. Retry from the current account." };
     }
     const plan = buildStepPlan(stepKey, payload ? payload.config : null);
@@ -2633,7 +2568,8 @@ handleDesktopIpc("desktop:start-workflow-step", async (_event, payload) => {
 });
 
 handleDesktopIpc("desktop:stop-workflow-step", async () => {
-    return stopActiveRun();
+    const { stopped, runId, message } = stopActiveRun();
+    return { stopped, runId, message };
 });
 
 if (!app.requestSingleInstanceLock()) {
@@ -2648,6 +2584,14 @@ if (!app.requestSingleInstanceLock()) {
         });
     });
 }
+
+app.on("before-quit", (event) => {
+    if (!activeRun) return;
+    event.preventDefault();
+    stopActiveRun().completed?.then((stopped) => {
+        if (stopped) app.quit();
+    });
+});
 
 app.on("window-all-closed", () => {
     if (process.platform !== "darwin") {
