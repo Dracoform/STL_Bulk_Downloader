@@ -1,6 +1,6 @@
 # Changelog
 
-## [2.1.0-alpha.3] — 2026-12-14
+## [2.1.0-alpha.4] — 2026-12-14
 
 > **Prerelease.** Windows development build for manual testing; live
 > authentication and download flows have not yet been re-verified.
@@ -52,7 +52,9 @@ workflow now verifies original archive bytes before use.
   uses Node 22.
 - `electron/main.js` was decomposed into focused modules (`mmf-download.js`,
   `mmf-http`/`mmf-json-transport`, `originals-zip`, `session-check`,
-  `workflow-diagnostics`, and others), and the shell workflow scripts were
+  `workflow-diagnostics`, and others); shell/tool resolution (Git Bash on
+  Windows, native Bash on POSIX) now lives in `electron/bash-resolver.js` and
+  is shared by the app and the test suites. The shell workflow scripts were
   split into `mmf-http.sh` and `mmf-archive-tools.sh`.
 - Catalog loading keeps the prior catalog when preview pagination returns
   incomplete data instead of dropping it.
@@ -62,8 +64,11 @@ workflow now verifies original archive bytes before use.
 - The smoke checks that require a real MyMiniFactory account and a macOS
   machine were not re-run for this release; the offline test suites in
   `_tools/` cover storage, process and transport boundaries.
-- `_tools/test_batch_folder.js` asserts Windows-style paths and fails when run
-  on Linux; this is pre-existing on `main` and unchanged by this release.
+- `_tools/test_batch_folder.js` asserts Windows-style paths and self-skips on
+  non-Windows platforms; pre-existing on `main` and unchanged by this release.
+- The `_tools/test_folder_grants.js` filesystem tests report as **skipped**
+  (not passing) on Windows pending a fix for an `EISDIR` drive-path defect;
+  their source-level check runs everywhere.
 
 ## [2.0.14] — 2026-10-02
 

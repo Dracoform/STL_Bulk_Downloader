@@ -7,6 +7,13 @@
 const assert = require("assert");
 const path = require("path");
 
+// The fixtures use Windows-style paths ("I:\\Bulk Downloader\\..."), so this
+// suite only runs on Windows. Skipped — not passing — on POSIX platforms.
+if (process.platform !== "win32") {
+    console.log("skipped on non-Windows: fixtures assert Windows-style drive paths");
+    process.exit(0);
+}
+
 // mirrors getNextBatchFolder() in electron/main.js, with the disk read faked
 function nextBatch(current, existingDirs) {
     const cleaned = current.replace(/[\\/]+$/, "");

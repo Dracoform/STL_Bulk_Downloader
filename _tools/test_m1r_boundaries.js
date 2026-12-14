@@ -7,10 +7,19 @@ const { spawn, spawnSync } = require("node:child_process");
 const { Readable } = require("node:stream");
 const test = require("node:test");
 const { createDesktopCredentialStore, writePrivateRecord } = require("../electron/desktop-credential-store");
+const { checkBash } = require("../electron/bash-resolver");
 const { createMmfJsonTransport } = require("../electron/mmf-json-transport");
 const { download } = require("../electron/mmf-download");
 const { stopProcessGroup } = require("../electron/workflow-process");
 const { classifyAccountCheck } = require("../electron/session-check");
+
+const bashInfo = checkBash();
+function spawnBash(args, options) {
+    if (!bashInfo.installed) {
+        throw new Error(`No usable Bash executable found (resolved: "${bashInfo.path || ""}").`);
+    }
+    return spawnSync(bashInfo.path, args, options);
+}
 
 const repository = path.join(__dirname, "..");
 const cookie = "PHPSESSID=fixture-php; cf_clearance=fixture-edge";
@@ -42,7 +51,7 @@ fs.writeFileSync(process.argv[4], JSON.stringify({
 console.log("200");
 `, { mode: 0o700 });
     fs.writeFileSync(path.join(dir, "target"), signed + "\n", { mode: 0o600 });
-    const result = spawnSync("/bin/bash", ["-c", `
+    const result = spawnBash(["-c", `
         source "$1"
         read_mmf_cookie || exit
         IFS= read -r signed_target < "$2"

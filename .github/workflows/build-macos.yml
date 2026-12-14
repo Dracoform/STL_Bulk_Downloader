@@ -26,12 +26,9 @@ jobs:
       - name: Run unit regression tests (POSIX)
         run: |
           set -e
-          # test_batch_folder.js asserts Windows-style paths and fails on POSIX.
+          # All suites run; tests with Windows-only fixtures skip themselves
+          # via their own platform guard (test_batch_folder.js).
           for t in _tools/test_*.js; do
-            if [ "$t" = "_tools/test_batch_folder.js" ]; then
-              echo "SKIPPED on posix: $t (Windows-path fixture)"
-              continue
-            fi
             node "$t"
           done
 

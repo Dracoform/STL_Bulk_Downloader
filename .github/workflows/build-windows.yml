@@ -30,18 +30,15 @@ jobs:
         shell: bash
         run: |
           set -e
-          # POSIX-only suites, skipped on Windows runners:
-          # - test_folder_grants.js fails with "EISDIR: lstat 'C:'" (drive-path
-          #   handling in the fixture/module); fix required before 2.1.0 final.
-          # - test_m1r_boundaries.js / test_native_step2.js spawn "/bin/bash"
-          #   directly, which node.exe on Windows cannot exec. They still gate
-          #   the macOS CI job.
+          # All suites run on Windows. POSIX-only tests skip themselves via
+          # node:test skip metadata (visible as skipped in the TAP output,
+          # never counted as passing):
+          # - test_native_step2.js: tests native Unix archive tools (/usr/bin),
+          #   genuinely POSIX-specific functionality.
+          # - test_folder_grants.js: three filesystem tests skip on win32 only
+          #   (open EISDIR drive-path defect, documented in release notes and
+          #   required fix before 2.1.0 final); its source-level test runs.
           for t in _tools/test_*.js; do
-            case "$t" in
-              _tools/test_folder_grants.js|_tools/test_m1r_boundaries.js|_tools/test_native_step2.js)
-                echo "SKIPPED on windows: $t (POSIX-only, see release notes)"
-                continue ;;
-            esac
             echo "::group::node $t"
             node "$t"
             echo "::endgroup::"

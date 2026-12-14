@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { checkBash } = require("../electron/bash-resolver");
 
 const repository = path.resolve(__dirname, "..");
 const toolLibrary = path.join(repository, "mmf-archive-tools.sh");
@@ -16,8 +17,12 @@ function scratch(t) {
     return dir;
 }
 
+const bashInfo = checkBash();
 function bash(args, options) {
-    return spawnSync("/bin/bash", args, { timeout: 10000, encoding: "utf8", ...options });
+    if (!bashInfo.installed) {
+        throw new Error(`No usable Bash executable found (resolved: "${bashInfo.path || ""}").`);
+    }
+    return spawnSync(bashInfo.path, args, { timeout: 10000, encoding: "utf8", ...options });
 }
 
 test("archive tools use native Unix executables and limit the bundled PE to Windows shells", {
