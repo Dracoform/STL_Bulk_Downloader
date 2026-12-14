@@ -62,6 +62,7 @@ script_source="${BASH_SOURCE[0]}"
 source "${script_source%/*}/mmf-http.sh" || exit 90
 read_mmf_cookie || exit 90
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$script_source")" && pwd -P)" || exit 90
+source "$SCRIPT_DIR/mmf-archive-tools.sh" || exit 90
 # ============================================================================
 
 # Configuration
@@ -771,85 +772,6 @@ abort_write_failure() {
     exit 1
 }
 
-resolve_unzip_executable() {
-    if command -v unzip >/dev/null 2>&1; then
-        command -v unzip
-        return 0
-    fi
-    return 1
-}
-
-resolve_bundled_zip_executable() {
-    local candidate=""
-    local -a bundled_candidates=()
-
-    bundled_candidates+=(
-        "${SCRIPT_DIR}/tools/zip.exe"
-        "${SCRIPT_DIR}/zip.exe"
-    )
-
-    for candidate in "${bundled_candidates[@]}"; do
-        if [[ -f "$candidate" ]]; then
-            printf '%s' "$candidate"
-            return 0
-        fi
-    done
-
-    return 1
-}
-
-resolve_zip_executable() {
-    local candidate=""
-    local bash_bin=""
-    local path_zip=""
-    local -a prefer_candidates=()
-
-    if candidate="$(resolve_bundled_zip_executable 2>/dev/null)"; then
-        printf '%s' "$candidate"
-        return 0
-    fi
-
-    prefer_candidates+=("/usr/bin/zip")
-
-    bash_bin="$(command -v bash 2>/dev/null || true)"
-    if [[ -n "$bash_bin" ]]; then
-        if [[ "$bash_bin" == */bin/bash.exe ]]; then
-            prefer_candidates+=("${bash_bin%/bin/bash.exe}/usr/bin/zip")
-        elif [[ "$bash_bin" == */bin/bash ]]; then
-            prefer_candidates+=("${bash_bin%/bin/bash}/usr/bin/zip")
-        fi
-    fi
-
-    for candidate in "${prefer_candidates[@]}"; do
-        if [[ -n "$candidate" && -f "$candidate" ]]; then
-            printf '%s' "$candidate"
-            return 0
-        fi
-    done
-
-    if path_zip="$(command -v zip 2>/dev/null)"; then
-        if is_nonstandard_zip_executable "$path_zip"; then
-            return 1
-        fi
-        printf '%s' "$path_zip"
-        return 0
-    fi
-
-    return 1
-}
-
-is_nonstandard_zip_executable() {
-    local zip_exe="$1"
-    local lower_path=""
-
-    lower_path="$(printf '%s' "$zip_exe" | tr '[:upper:]' '[:lower:]')"
-    if [[ "$lower_path" == *miktex* ]]; then
-        return 0
-    fi
-
-    return 1
-}
-
 describe_archive_tool() {
     local label="$1"
     local exe_path="$2"
@@ -976,7 +898,7 @@ validate_zip_integrity() {
     fi
 
     if unzip_exe="$(resolve_unzip_executable 2>/dev/null)"; then
-        validate_output="$(unzip -tqq "$zip_file" 2>&1)"
+        validate_output="$("$unzip_exe" -tqq "$zip_file" 2>&1)"
         if [[ "$?" -eq 0 ]]; then
             return 0
         fi
@@ -1031,14 +953,12 @@ is_valid_download_file() {
 is_valid_download_file_quick() {
     local file_path="$1"
     local logical_name="$2"
-    local normalized_name=""
 
     if [[ ! -f "$file_path" ]] || [[ ! -s "$file_path" ]]; then
         return 1
     fi
 
-    normalized_name="${logical_name,,}"
-    if [[ "$normalized_name" == *.zip ]]; then
+    if [[ "$logical_name" == *.[zZ][iI][pP] ]]; then
         # A signature match rules out an HTML error page on its own.
         validate_zip_integrity "$file_path"
         return $?
@@ -1732,7 +1652,9 @@ archive_looks_repacked() {
     local names=""
     local entry=""
 
-    names="$(unzip -Z1 "$archive_path" 2>/dev/null)" || return 1
+    local unzip_path
+    unzip_path="$(resolve_unzip_executable)" || return 1
+    names="$("$unzip_path" -Z1 "$archive_path" 2>/dev/null)" || return 1
     [[ -z "$names" ]] && return 1
 
     while IFS= read -r entry; do
@@ -1794,17 +1716,6 @@ find_existing_assets_archive() {
     return 1
 }
 
-collect_model_root_asset_files() {
-    local model_dir="$1"
-    local exclude_name="$2"
-    local -n _out_array=$3
-
-    _out_array=()
-    while IFS= read -r -d '' file_path; do
-        _out_array+=("$(basename "$file_path")")
-    done < <(find "$model_dir" -maxdepth 1 -type f ! -name "*.json" ! -name "$exclude_name" -print0 2>/dev/null)
-}
-
 # True when MMF declares this exact filename as one of the model's downloads.
 # Compared on the sanitised leaf name, because that is what ends up on disk.
 is_declared_zip_name() {
@@ -1847,11 +1758,12 @@ explode_whole_model_one_level() {
 
     printf -v macos_icon 'Icon\r'
 
-    command -v unzip >/dev/null 2>&1 || return 1
+    local unzip_path
+    unzip_path="$(resolve_unzip_executable)" || return 1
     rm -rf "$work_dir"
     mkdir -p "$work_dir" || return 1
 
-    if ! unzip -qq -o "$archive_path" -d "$work_dir" >/dev/null 2>&1; then
+    if ! "$unzip_path" -qq -o "$archive_path" -d "$work_dir" >/dev/null 2>&1; then
         rm -rf "$work_dir"
         return 1
     fi
@@ -1983,7 +1895,8 @@ expand_zip_into_payload() {
         return 0
     fi
 
-    if ! command -v unzip >/dev/null 2>&1; then
+    local unzip_path
+    if ! unzip_path="$(resolve_unzip_executable)"; then
         echo -e "  ${YELLOW}[ZIP-WARN] unzip not available; cannot expand nested archive $(basename "$zip_path")${NC}"
         return 1
     fi
@@ -1992,7 +1905,7 @@ expand_zip_into_payload() {
     rm -rf "$work_dir"
     mkdir -p "$work_dir" || return 1
 
-    if ! unzip -qq -o "$zip_path" -d "$work_dir" >/dev/null 2>&1; then
+    if ! "$unzip_path" -qq -o "$zip_path" -d "$work_dir" >/dev/null 2>&1; then
         echo -e "  ${YELLOW}[ZIP-WARN] Could not expand $(basename "$zip_path"); keeping it as a stored member${NC}"
         rm -rf "$work_dir"
         sanitized=$(sanitize_filename "$(basename "$zip_path")")
@@ -2006,7 +1919,7 @@ expand_zip_into_payload() {
     # only the leaf names survive (sanitised, and de-duplicated on collision).
     while IFS= read -r -d '' member_path; do
         member_name="${member_path##*/}"
-        lower_name="${member_name,,}"
+        lower_name="$(printf '%s' "$member_name" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
 
         # Creators who zip on macOS ship a parallel __MACOSX tree of AppleDouble
         # resource forks alongside the real files. Flattening strips the leading
@@ -2716,13 +2629,9 @@ whole_model_archive_is_complete() {
     local sanitized=""
     local missing=0
 
-    if ! command -v unzip >/dev/null 2>&1; then
-        # Without unzip the entry set cannot be read; the archive still
-        # validated, so trust it rather than forcing 3-4x the requests.
-        return 0
-    fi
-
-    members="$(unzip -Z1 "$archive_path" 2>/dev/null)"
+    local unzip_path
+    unzip_path="$(resolve_unzip_executable)" || return 1
+    members="$("$unzip_path" -Z1 "$archive_path" 2>/dev/null)" || return 1
     if [[ -z "$members" ]]; then
         return 1
     fi
@@ -2883,7 +2792,10 @@ compress_non_json_assets() {
         fi
     fi
 
-    collect_model_root_asset_files "$model_dir" "$archive_name" all_files
+    local asset_path
+    while IFS= read -r -d '' asset_path; do
+        all_files+=("${asset_path##*/}")
+    done < <(find "$model_dir" -maxdepth 1 -type f ! -name "*.json" ! -name "$archive_name" -print0 2>/dev/null)
 
     if [[ ${#all_files[@]} -eq 0 ]]; then
         echo -e "  ${YELLOW}! No non-JSON files to compress${NC}"
@@ -3056,6 +2968,7 @@ compress_non_json_assets() {
     return 0
 }
 
+# Step 2 entry point
 echo -e "${CYAN}========================================================${NC}"
 echo -e "${CYAN}   Bulk Downloader — STL/ZIP (Enhanced Edition)        ${NC}"
 echo -e "${CYAN}========================================================${NC}"
@@ -3086,6 +2999,14 @@ if ! command -v jq &> /dev/null; then
         echo "Place jq or jq.exe in the same directory as this script"
         exit 1
     fi
+fi
+
+if [[ "$TEST_MODE" == false ]]; then
+    if ! archive_tools="$(resolve_step2_archive_tools)"; then
+        echo "[MMF] Full Step 2 requires executable zip and unzip tools." >&2
+        exit 90
+    fi
+    echo "[ZIP] Using ${archive_tools%%$'\n'*} and ${archive_tools#*$'\n'}"
 fi
 
 # Create STL downloads directory
@@ -3136,20 +3057,6 @@ if [[ "$MODEL_IDS_FILTER_ACTIVE" -eq 1 ]]; then
 fi
 echo -e "${BLUE}Output folders: $FOLDER_NAMING_FORMAT (readable names; legacy model_<id> still supported)${NC}"
 echo -e "${CYAN}Disk checks: ${MIN_FREE_SPACE_MB} MB minimum; uses MMF metadata file sizes when available${NC}"
-
-zip_startup_exe=""
-if zip_startup_exe="$(resolve_zip_executable 2>/dev/null)"; then
-    if [[ "$zip_startup_exe" == *"/tools/zip.exe" ]] || [[ "$zip_startup_exe" == *"\\tools\\zip.exe" ]]; then
-        echo -e "${CYAN}[ZIP] Using bundled Info-ZIP: ${zip_startup_exe}${NC}"
-    elif is_nonstandard_zip_executable "$zip_startup_exe"; then
-        echo -e "${YELLOW}[ZIP-WARN] zip in PATH may be MiKTeX (${zip_startup_exe}) — install Git zip or use the desktop build with tools/zip.exe${NC}"
-    fi
-else
-    echo -e "${YELLOW}[ZIP-WARN] zip command not found — STL multi-file models need tools/zip.exe (desktop build) or Git Bash: pacman -S zip${NC}"
-fi
-if ! resolve_unzip_executable >/dev/null 2>&1; then
-    echo -e "${YELLOW}[ZIP-WARN] unzip not found — archive validation will be limited${NC}"
-fi
 
 if ! ensure_min_free_space "." "$MIN_FREE_SPACE_MB" "before starting download loop"; then
     abort_no_space "before starting download loop"

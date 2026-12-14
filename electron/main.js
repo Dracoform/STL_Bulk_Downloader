@@ -514,11 +514,11 @@ async function validateStoredMmfSession(signal) {
     }
 }
 
-function runCommand(executable, args, timeoutMs = 20000) {
+function runCommand(executable, args, timeoutMs = 20000, configured = {}) {
     try {
         const result = spawnSync(executable, args, {
             encoding: "utf8",
-            env: buildWorkflowEnvironment("probe", process.env, {}, process.platform),
+            env: buildWorkflowEnvironment("probe", process.env, configured, process.platform),
             windowsHide: true,
             timeout: timeoutMs
         });
@@ -934,65 +934,23 @@ function checkPowerShell() {
     };
 }
 
-function checkZipPackaging() {
-    if (!isWindows) {
-        const zipPath = whereCommand("zip");
-        if (!zipPath) {
-            return {
-                installed: false,
-                version: "",
-                path: "",
-                note: "Uses system zip when available (usually preinstalled on macOS)."
-            };
-        }
-
-        const versionResult = runCommand(zipPath, ["-v"]);
-        return {
-            installed: versionResult.ok,
-            version: firstLine(versionResult.stdout),
-            path: zipPath,
-            note: ""
-        };
-    }
-
-    const bundledToolsDir = getBundledZipToolsDir();
-    if (bundledToolsDir) {
-        const zipExe = path.join(bundledToolsDir, "zip.exe");
-        const versionResult = runCommand(zipExe, ["-v"]);
-        return {
-            installed: versionResult.ok,
-            version: firstLine(versionResult.stdout),
-            path: zipExe,
-            note: "Bundled Info-ZIP for Step 2 (no client install required)."
-        };
-    }
-
-    const zipPath = whereCommand("zip");
-    if (!zipPath) {
-        return {
-            installed: false,
-            version: "",
-            path: "",
-            note: "Missing tools/zip.exe — run npm run vendor:zip before building the Windows installer."
-        };
-    }
-
-    const versionResult = runCommand(zipPath, ["-v"]);
-    const lowerPath = zipPath.toLowerCase();
-    return {
-        installed: versionResult.ok,
-        version: firstLine(versionResult.stdout),
-        path: zipPath,
-        note: lowerPath.includes("miktex")
-            ? "PATH zip may be MiKTeX (unreliable). Rebuild the app with bundled tools/zip.exe."
-            : "Using zip from PATH (bundled tools/zip.exe not found)."
-    };
+function checkZipPackaging(bash = checkBash()) {
+    const note = "Full Step 2 requires executable zip and unzip tools.";
+    if (!bash.installed) return { installed: false, version: "", path: "", note };
+    const archiveTools = toBashScriptPath(path.join(getScriptRoot(), "mmf-archive-tools.sh"));
+    const result = runCommand(bash.path, ["-c",
+        'source "$1" || exit 1; SCRIPT_DIR="${1%/*}"; resolve_step2_archive_tools',
+        "archive-preflight", archiveTools
+    ], 20000, { PATH: buildProcessPathWithResolvedJq() });
+    const [zip, unzip] = result.stdout.split(/\r?\n/);
+    if (!result.ok || !zip || !unzip) return { installed: false, version: "", path: "", note };
+    return { installed: true, version: "", path: zip, note: `Unzip: ${unzip}` };
 }
 
 function getDependencySummary() {
     const bash = checkBash();
     const jq = checkJq();
-    const zipPackaging = checkZipPackaging();
+    const zipPackaging = checkZipPackaging(bash);
     const powerShell = checkPowerShell();
     const winget = isWindows ? checkSimpleCommand("winget", ["--version"]) : { installed: false, version: "", path: "" };
     const brew = isMac ? checkSimpleCommand("brew", ["--version"]) : { installed: false, version: "", path: "" };
@@ -1206,6 +1164,11 @@ function ensureWorkflowPermissions(stepKey, rawConfig) {
     const config = rawConfig && typeof rawConfig === "object" ? rawConfig : {};
     const saved = loadPreferencesFromDisk();
     const stlPath = runtime.stlFilesPath;
+
+    if (stepKey === "step2-full") {
+        const archiveTools = checkZipPackaging();
+        if (!archiveTools.installed) return { ok: false, message: archiveTools.note };
+    }
 
     // Recursive extraction still needs the archive-safety work before use.
     if (stepKey === "step3") {

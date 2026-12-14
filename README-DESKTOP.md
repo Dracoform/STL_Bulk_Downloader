@@ -33,6 +33,10 @@ See also: [DESKTOP_EXE.md](DESKTOP_EXE.md) (build installer), [CHANGELOG.md](CHA
 - Primary: embedded browser + **Capture session** (encrypted storage when OS keychain is available).
 - Fallback: **Advanced → manual credentials** in the Configuration panel.
 
+## macOS dependencies (Steps 1–2)
+
+The desktop app and CLI support the system Bash on macOS. Install `jq` for metadata processing. Full Step 2 also requires `zip` and `unzip`, which macOS normally supplies in `/usr/bin`. The app checks both before starting full Step 2.
+
 ## Windows dependencies (Steps 1–2)
 
 Steps 1 and 2 are **Bash scripts** (`.sh`). On Windows the desktop app runs them with **Git Bash** from [Git for Windows](https://git-scm.com/download/win). The startup dependency gate checks for Bash, `curl`, and `jq`.

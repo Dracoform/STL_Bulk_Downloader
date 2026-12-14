@@ -3,16 +3,19 @@
 # using real zip files on disk rather than mocks.
 set -o pipefail
 
-FUNCS="/tmp/mmf_funcs.sh"
-JQ_CMD="jq"
-# shellcheck disable=SC1090
-source "$FUNCS" >/dev/null 2>&1
-# the sourced file sets SCRIPT_DIR from its own path, so point it at the repo
-# afterwards or the bundled tools/zip.exe is never found
-SCRIPT_DIR="C:/Users/rewal/Downloads/MMF Downloader Claude/MMF_DOWNLOADER"
-
-ROOT="$(mktemp -d)"
-trap 'rm -rf "$ROOT"' EXIT
+SCRIPT_DIR="$(cd -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)" || exit 1
+ROOT="$(mktemp -d)" || exit 1
+trap 'rm -rf -- "$ROOT"' EXIT
+source "$SCRIPT_DIR/mmf-archive-tools.sh" || exit 1
+resolve_step2_archive_tools >/dev/null || exit 1
+JQ_CMD="$(command -v jq)" || exit 1
+PYTHON="$(command -v python3 || command -v python)" || exit 1
+FUNCS="$ROOT/step2-functions.sh"
+awk '/^TEST_MODE=false$/ { emit=1 } /^# Step 2 entry point$/ { exit } emit { print }'     "$SCRIPT_DIR/mmf_download_stl_files_enhanced.sh" > "$FUNCS" || exit 1
+source "$FUNCS" || exit 1
+declare -F compress_non_json_assets >/dev/null || exit 1
+PRESERVE_DECLARED_ZIPS=1
+MIN_FREE_SPACE_MB=0
 pass=0; fail=0
 
 check() { # name expected actual
@@ -23,10 +26,9 @@ check() { # name expected actual
     fi
 }
 
-# The machine has no system `zip` (the repo bundles tools/zip.exe), so the
-# fixtures are built with python's zipfile.
+# Create the input archives independently of the packaging code under test.
 make_zip() { # path file1 contents1 ...
-    python -c '
+    "$PYTHON" -c '
 import sys, zipfile
 out = sys.argv[1]
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
