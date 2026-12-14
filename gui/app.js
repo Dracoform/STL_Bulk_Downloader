@@ -4379,6 +4379,16 @@ if (elements.browseFoldersPathBtn) {
     });
 }
 
+document.getElementById("authorizeBatchParentBtn").addEventListener("click", async () => {
+    try {
+        const result = await mmfDesktopApi.pickDirectory({ title: "Authorize the parent folder for sibling batches and download history" });
+        if (result?.path) setStatus("The selected batch parent is authorized for this app run.", "ok");
+        else if (result?.message) setStatus(result.message, "warn");
+    } catch (_error) {
+        setStatus("The batch parent could not be authorized.", "warn");
+    }
+});
+
 if (elements.browseDownloadRootBtn) {
     elements.browseDownloadRootBtn.addEventListener("click", async () => {
         if (isDownloadRootLocked()) {

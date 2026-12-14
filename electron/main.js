@@ -1,12 +1,13 @@
 const { app, BrowserWindow, ipcMain, dialog, shell, safeStorage } = require("electron");
 const path = require("path");
 const { pathToFileURL } = require("node:url");
-const { createDesktopCredentialStore, withoutSecrets, credentialScope, scopePreferences } = require("./desktop-credential-store");
+const { createDesktopCredentialStore, withoutSecrets, credentialScope, scopePreferences, writePrivateRecord, writePrivateText } = require("./desktop-credential-store");
 const { createDesktopIpcRegistrar, protectDesktopNavigation } = require("./desktop-ipc");
 const fs = require("fs");
 const https = require("https");
 const { classifyAccountCheck, sessionResult } = require("./session-check");
 const { createWorkflowLogFilter } = require("./workflow-diagnostics");
+const { createFolderGrants } = require("./folder-grants");
 const { publicLookup } = require("./mmf-public-network");
 const { buildWorkflowEnvironment, writeWorkflowCredential } = require("./workflow-environment");
 const { spawn, spawnSync } = require("child_process");
@@ -28,6 +29,8 @@ let activeRun = null;
 let runCounter = 0;
 let sessionRevision = 0;
 let logoutInProgress = false;
+const folderGrants = createFolderGrants();
+const MODEL_JSON_MAX_BYTES = 16 * 1024 * 1024;
 
 function configureStoragePaths() {
     try {
@@ -1144,244 +1147,58 @@ function getDefaultDownloadsPath() {
     return path.join(app.getPath("home"), "Downloads");
 }
 
-function getWorkflowTempDir() {
-    const tempDir = path.join(app.getPath("userData"), "workflow-temp");
-
-    try {
-        fs.mkdirSync(tempDir, { recursive: true });
-    } catch (_error) {
-        // Best-effort; caller can still fail later with a clear write error.
-    }
-
-    return tempDir;
-}
-
 function getWorkflowModelIdsPath() {
-    return path.join(getWorkflowTempDir(), "model_ids.txt");
+    const dataRoot = fs.realpathSync(app.getPath("userData"));
+    const work = path.join(dataRoot, "workflow-temp");
+    fs.mkdirSync(work, { recursive: true, mode: 0o700 });
+    if (!fs.lstatSync(work).isDirectory() || fs.realpathSync(work) !== work) {
+        throw new Error("Untrusted app workspace.");
+    }
+    return path.join(work, "model_ids.txt");
 }
 
-function toPowerShellSingleQuoted(value) {
-    return `'${String(value || "").replace(/'/g, "''")}'`;
-}
-
-function isWindowsAdministrator() {
-    if (!isWindows) {
-        return true;
-    }
-
-    const powerShellPath = getPowerShellExecutablePath();
-    if (!powerShellPath) {
-        return false;
-    }
-
-    const result = runCommand(
-        powerShellPath,
-        [
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            "[bool]([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)"
-        ],
-        10000
-    );
-
-    if (!result.ok) {
-        return false;
-    }
-
-    return /^true$/i.test(firstLine(result.stdout));
-}
-
-function isDirectoryWritable(targetPath) {
-    if (!targetPath || typeof targetPath !== "string") {
-        return false;
-    }
-
-    const resolved = path.resolve(targetPath);
-
-    try {
-        fs.mkdirSync(resolved, { recursive: true });
-    } catch (_error) {
-        return false;
-    }
-
-    try {
-        fs.accessSync(resolved, fs.constants.W_OK);
-    } catch (_error) {
-        return false;
-    }
-
-    const markerPath = path.join(
-        resolved,
-        `.mmf_write_probe_${process.pid}_${Date.now()}_${Math.random().toString(16).slice(2)}.tmp`
-    );
-
-    try {
-        fs.writeFileSync(markerPath, "ok", "utf8");
-        fs.unlinkSync(markerPath);
-        return true;
-    } catch (_error) {
-        try {
-            if (fs.existsSync(markerPath)) {
-                fs.unlinkSync(markerPath);
-            }
-        } catch (_cleanupError) {
-            // Ignore cleanup failures for probe files.
-        }
-
-        return false;
-    }
-}
-
-function relaunchCurrentAppAsAdmin() {
-    if (!isWindows) {
-        return {
-            ok: false,
-            message: "Admin elevation is only supported on Windows."
-        };
-    }
-
-    const powerShellPath = getPowerShellExecutablePath();
-    if (!powerShellPath) {
-        return {
-            ok: false,
-            message: "PowerShell was not found. Cannot request administrator privileges."
-        };
-    }
-
-    const executable = process.execPath;
-    const args = process.argv.slice(1);
-    const workingDirectory = process.cwd();
-    const argumentList = args.length > 0
-        ? `@(${args.map(toPowerShellSingleQuoted).join(", ")})`
-        : "@()";
-
-    const command = [
-        `Start-Process -FilePath ${toPowerShellSingleQuoted(executable)}`,
-        `-ArgumentList ${argumentList}`,
-        `-WorkingDirectory ${toPowerShellSingleQuoted(workingDirectory)}`,
-        "-Verb RunAs"
-    ].join(" ");
-
-    const result = runCommand(
-        powerShellPath,
-        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
-        30000
-    );
-
-    if (!result.ok) {
-        return {
-            ok: false,
-            message: firstLine(result.stderr || result.stdout || result.error)
-                || "Unable to trigger UAC elevation prompt."
-        };
-    }
-
-    return { ok: true };
-}
-
-function collectStepWriteTargets(stepKey, rawConfig) {
+function ensureWorkflowPermissions(stepKey, rawConfig) {
+    const runtime = resolveWorkflowPaths(rawConfig);
     const config = rawConfig && typeof rawConfig === "object" ? rawConfig : {};
-    const saved = loadSettingsFromDisk();
-    const runtime = resolveWorkflowPaths(config);
+    const saved = loadPreferencesFromDisk();
+    const stlPath = runtime.stlFilesPath;
 
-    const basePath = cleanInputPath(config.basePath || saved.basePath) || runtime.stlFilesPath;
-    const foldersPath = cleanInputPath(config.foldersPath || saved.foldersPath) || runtime.stlFilesPath;
-
-    if (stepKey === "step1") {
-        return [runtime.downloadsPath, getWorkflowTempDir()];
-    }
-
-    if (stepKey === "step2-test" || stepKey === "step2-full") {
-        return [runtime.downloadsPath, runtime.stlFilesPath];
-    }
-
+    // Recursive extraction still needs the archive-safety work before use.
     if (stepKey === "step3") {
-        return [basePath];
+        return { ok: false, message: "Archive extraction is disabled pending filesystem-safety review." };
+    }
+    const write = [];
+    const read = [];
+    if (stepKey === "step1") {
+        write.push(runtime.downloadsPath);
+    } else if (stepKey === "step2-test" || stepKey === "step2-full") {
+        read.push(runtime.downloadsPath);
+        write.push(stlPath);
+    } else if (stepKey === "step4") {
+        read.push(cleanInputPath(config.jsonPath || saved.jsonPath) || runtime.downloadsPath);
+        write.push(cleanInputPath(config.foldersPath || saved.foldersPath) || stlPath);
+    } else {
+        return { ok: false, message: "Unknown workflow step." };
     }
 
-    if (stepKey === "step4") {
-        return [foldersPath];
+    try {
+        for (const target of read) {
+            folderGrants.requirePath(target);
+            folderGrants.inspectTree(target, false);
+        }
+        const targets = write.map((target) => {
+            const result = folderGrants.requirePath(target, { missing: true });
+            folderGrants.inspectTree(target, stepKey !== "step1");
+            return result.path;
+        });
+        for (const target of targets) {
+            fs.mkdirSync(target, { recursive: true, mode: 0o700 });
+            fs.accessSync(folderGrants.requirePath(target).path, fs.constants.W_OK);
+        }
+        return { ok: true };
+    } catch (_error) {
+        return { ok: false, message: "The workspace is unavailable or unapproved. Use the native folder picker to choose a writable, link-free folder." };
     }
-
-    return [];
-}
-
-async function ensureWorkflowPermissions(stepKey, rawConfig) {
-    const targets = collectStepWriteTargets(stepKey, rawConfig)
-        .filter(Boolean)
-        .map((entry) => path.resolve(entry));
-
-    const uniqueTargets = [...new Set(targets)];
-    const blockedPaths = uniqueTargets.filter((targetPath) => !isDirectoryWritable(targetPath));
-
-    if (blockedPaths.length === 0) {
-        return {
-            ok: true,
-            blockedPaths: []
-        };
-    }
-
-    const blockedPreview = blockedPaths.slice(0, 3).join("\n");
-    const blockedSuffix = blockedPaths.length > 3
-        ? `\n(and ${blockedPaths.length - 3} more)`
-        : "";
-
-    if (!isWindows) {
-        return {
-            ok: false,
-            message: `Missing write permission for required path(s):\n${blockedPreview}${blockedSuffix}`,
-            blockedPaths
-        };
-    }
-
-    if (isWindowsAdministrator()) {
-        return {
-            ok: false,
-            message: `Write access is still blocked for:\n${blockedPreview}${blockedSuffix}\n\nChoose a different output folder or check folder ACLs.`,
-            blockedPaths
-        };
-    }
-
-    const dialogResult = await dialog.showMessageBox(mainWindow || undefined, {
-        type: "warning",
-        buttons: ["Relaunch as Administrator", "Cancel"],
-        defaultId: 0,
-        cancelId: 1,
-        noLink: true,
-        title: "Administrator Permissions Required",
-        message: "This workflow step needs elevated write access.",
-        detail: `Current user cannot write to:\n${blockedPreview}${blockedSuffix}\n\nApprove UAC to relaunch the app as Administrator. Then run the step again.`
-    });
-
-    if (dialogResult.response !== 0) {
-        return {
-            ok: false,
-            message: "Workflow canceled because administrator permissions were not granted.",
-            blockedPaths
-        };
-    }
-
-    const relaunch = relaunchCurrentAppAsAdmin();
-    if (!relaunch.ok) {
-        return {
-            ok: false,
-            message: relaunch.message || "Unable to relaunch app with administrator privileges.",
-            blockedPaths
-        };
-    }
-
-    setTimeout(() => {
-        app.quit();
-    }, 700);
-
-    return {
-        ok: false,
-        message: "Administrator elevation requested. Approve the UAC prompt and then run the step again.",
-        blockedPaths,
-        elevationRequested: true
-    };
 }
 
 function resolveWorkflowPaths(rawConfig) {
@@ -1448,6 +1265,10 @@ function getNextBatchFolder(rawPayload) {
         return { ok: false, message: `Could not work out a batch name from ${raw}` };
     }
 
+    if (!folderGrants.allow(cleaned, { missing: true }) || !folderGrants.allow(parent)) {
+        return { ok: false, message: "Authorize the parent workspace folder before using sibling batches." };
+    }
+
     let existing = [];
     try {
         if (fs.existsSync(parent)) {
@@ -1509,10 +1330,10 @@ function readDownloadLedger(basePath) {
         return [];
     }
     try {
-        if (!fs.existsSync(loc.file)) {
+        if (!folderGrants.allow(loc.file, { kind: "file" })) {
             return [];
         }
-        const parsed = JSON.parse(fs.readFileSync(loc.file, "utf8"));
+        const parsed = JSON.parse(folderGrants.readText(loc.file, MODEL_JSON_MAX_BYTES));
         const ids = Array.isArray(parsed) ? parsed : parsed.ids;
         return Array.isArray(ids)
             ? ids.map((n) => parseInt(n, 10)).filter((n) => Number.isFinite(n))
@@ -1537,23 +1358,23 @@ function recordDownloadedIds(rawPayload) {
         return { ok: false, message: `Could not work out a creator name from ${base}` };
     }
 
+    if (!folderGrants.allow(base, { missing: true }) || !folderGrants.allow(loc.file, { kind: "file", missing: true })) {
+        return { ok: false, message: "Authorize the parent workspace folder before recording download history." };
+    }
+
     const merged = new Set(readDownloadLedger(base));
     const before = merged.size;
     incoming.forEach((id) => merged.add(id));
     const ids = [...merged].sort((a, b) => a - b);
 
     try {
-        fs.mkdirSync(loc.dir, { recursive: true });
-        // Written whole then renamed, so an interrupted write cannot leave a
-        // truncated ledger that silently forgets half the catalogue.
-        const tmp = loc.file + ".part";
-        fs.writeFileSync(tmp, JSON.stringify({
+        fs.mkdirSync(loc.dir, { recursive: true, mode: 0o700 });
+        writePrivateRecord(folderGrants.requirePath(loc.file, { kind: "file", missing: true }).path, {
             creator: loc.stem,
             updated: new Date().toISOString(),
-            note: "Model ids already downloaded. Used to skip them next time; safe to delete, which only means they get downloaded again.",
+            note: "Model IDs previously downloaded.",
             ids
-        }, null, 1));
-        fs.renameSync(tmp, loc.file);
+        });
     } catch (err) {
         return { ok: false, message: `Could not write ${loc.file}: ${String(err && err.message ? err.message : err)}` };
     }
@@ -1576,15 +1397,19 @@ function scanDownloadedModelIds(rawPayload) {
         return { ok: false, message: `Could not work out a creator name from ${raw}` };
     }
 
-    const roots = [];
+    if (!folderGrants.allow(cleaned, { missing: true })) {
+        return { ok: false, message: "Select an authorized folder before scanning downloads." };
+    }
+    const roots = folderGrants.allow(cleaned) ? [cleaned] : [];
     try {
-        if (fs.existsSync(parent)) {
+        if (folderGrants.allow(parent)) {
             const siblingPattern = new RegExp(
                 "^" + stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(_\\d+)?$"
             );
             for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
                 if (entry.isDirectory() && siblingPattern.test(entry.name)) {
-                    roots.push(path.join(parent, entry.name));
+                    const sibling = path.join(parent, entry.name);
+                    if (sibling !== cleaned && folderGrants.allow(sibling)) roots.push(sibling);
                 }
             }
         }
@@ -1599,7 +1424,7 @@ function scanDownloadedModelIds(rawPayload) {
         const stl = path.join(root, "stl_files");
         let entries = [];
         try {
-            if (!fs.existsSync(stl)) {
+            if (!folderGrants.allow(stl)) {
                 continue;
             }
             entries = fs.readdirSync(stl, { withFileTypes: true });
@@ -1608,7 +1433,7 @@ function scanDownloadedModelIds(rawPayload) {
         }
 
         for (const entry of entries) {
-            if (!entry.isDirectory()) {
+            if (!entry.isDirectory() || !folderGrants.allow(path.join(stl, entry.name))) {
                 continue;
             }
             const m = /^(\d+)_/.exec(entry.name);
@@ -1648,87 +1473,21 @@ function scanDownloadedModelIds(rawPayload) {
     };
 }
 
-function getAllowedOpenPathRoots(rawConfig) {
-    const runtime = getRuntimeInfo(rawConfig);
-    const saved = loadSettingsFromDisk();
-    const config = rawConfig && typeof rawConfig === "object" ? rawConfig : {};
-
-    const historyFromConfig = sanitizeDownloadRootHistory(config.downloadRootHistory);
-    const historyFromSaved = sanitizeDownloadRootHistory(saved.downloadRootHistory);
-
-    const candidatePaths = [
-        runtime.downloadsPath,
-        runtime.stlFilesPath,
-        cleanInputPath(config.downloadRoot || saved.downloadRoot),
-        cleanInputPath(config.basePath || saved.basePath),
-        cleanInputPath(config.jsonPath || saved.jsonPath),
-        cleanInputPath(config.foldersPath || saved.foldersPath),
-        ...historyFromConfig,
-        ...historyFromSaved
-    ].filter(Boolean);
-
-    return [...new Set(candidatePaths.map((entry) => path.resolve(entry)))];
-}
-
-function isPathWithinAllowedRoots(targetPath, rawConfig) {
-    const resolvedTarget = path.resolve(targetPath);
-    const allowedRoots = getAllowedOpenPathRoots(rawConfig);
-
-    return allowedRoots.some((rootPath) => {
-        if (resolvedTarget === rootPath) {
-            return true;
-        }
-
-        return resolvedTarget.startsWith(`${rootPath}${path.sep}`);
-    });
-}
-
 async function openPathInShell(payload) {
-    const options = payload && typeof payload === "object" ? payload : {};
-    const targetPath = cleanInputPath(typeof options.path === "string" ? options.path : "");
-    const rawConfig = options.config && typeof options.config === "object" ? options.config : {};
-
-    if (!targetPath) {
-        return {
-            ok: false,
-            message: "Path is empty."
-        };
+    const target = folderGrants.allow(cleanInputPath(payload?.path));
+    if (!target) {
+        return { ok: false, message: "Select an authorized existing directory before opening it." };
     }
-
-    if (!fs.existsSync(targetPath)) {
-        return {
-            ok: false,
-            message: `Path does not exist: ${targetPath}`
-        };
-    }
-
-    const resolvedTarget = path.resolve(targetPath);
-    if (!isPathWithinAllowedRoots(resolvedTarget, rawConfig)) {
-        return {
-            ok: false,
-            message: "Path is outside the allowed download workspace."
-        };
-    }
-
-    const openResult = await shell.openPath(resolvedTarget);
-    if (openResult) {
-        return {
-            ok: false,
-            message: openResult
-        };
-    }
-
-    return {
-        ok: true,
-        path: resolvedTarget
-    };
+    const error = await shell.openPath(target.path);
+    return error ? { ok: false, message: "The selected directory could not be opened." }
+        : { ok: true, path: target.path };
 }
 
 function listModelJsonFiles(rawConfig) {
     const runtime = getRuntimeInfo(rawConfig);
     const downloadsPath = runtime.downloadsPath;
 
-    if (!downloadsPath || !fs.existsSync(downloadsPath)) {
+    if (!folderGrants.allow(downloadsPath)) {
         return {
             downloadsPath,
             files: []
@@ -1736,7 +1495,8 @@ function listModelJsonFiles(rawConfig) {
     }
 
     const entries = fs.readdirSync(downloadsPath, { withFileTypes: true })
-        .filter((entry) => entry.isFile() && /^model_\d+\.json$/i.test(entry.name))
+        .filter((entry) => entry.isFile() && /^model_\d+\.json$/i.test(entry.name)
+            && folderGrants.allow(path.join(downloadsPath, entry.name), { kind: "file" }))
         .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
         .map((entry) => {
             const fullPath = path.join(downloadsPath, entry.name);
@@ -1758,26 +1518,19 @@ function listModelJsonFiles(rawConfig) {
 
 function readModelJsonFile(payload) {
     const options = payload && typeof payload === "object" ? payload : {};
-    const fileName = path.basename(typeof options.fileName === "string" ? options.fileName : "");
-
-    if (!/^model_\d+\.json$/i.test(fileName)) {
-        return {
-            ok: false,
-            message: "Invalid model JSON filename."
-        };
+    const fileName = options.fileName;
+    if (typeof fileName !== "string" || !/^model_\d+\.json$/i.test(fileName)) {
+        return { ok: false, message: "Invalid model JSON filename." };
     }
 
     const runtime = getRuntimeInfo(options);
     const filePath = path.join(runtime.downloadsPath, fileName);
-
-    if (!fs.existsSync(filePath)) {
-        return {
-            ok: false,
-            message: `JSON file not found: ${filePath}`
-        };
+    let rawText;
+    try {
+        rawText = folderGrants.readText(filePath, MODEL_JSON_MAX_BYTES);
+    } catch (_error) {
+        return { ok: false, message: "The model JSON is unavailable, unapproved or above the read limit." };
     }
-
-    const rawText = fs.readFileSync(filePath, "utf8");
     try {
         const parsed = JSON.parse(rawText);
         return {
@@ -1973,25 +1726,10 @@ function buildCategorySelectionTagNames(rawCategorySelection) {
 
 async function pickDirectory(payload) {
     const options = payload && typeof payload === "object" ? payload : {};
-    const title = typeof options.title === "string" && options.title.trim()
-        ? options.title.trim()
-        : "Select folder";
+    const title = "Authorize a local workspace folder";
 
-    const requestedPath = cleanInputPath(typeof options.defaultPath === "string" ? options.defaultPath : "");
-    let defaultPath = "";
-
-    if (requestedPath && fs.existsSync(requestedPath)) {
-        defaultPath = requestedPath;
-    } else if (requestedPath) {
-        const parent = path.dirname(requestedPath);
-        if (parent && fs.existsSync(parent)) {
-            defaultPath = parent;
-        }
-    }
-
-    if (!defaultPath) {
-        defaultPath = getRuntimeInfo().scriptRoot;
-    }
+    const requestedPath = cleanInputPath(options.defaultPath);
+    const defaultPath = folderGrants.allow(requestedPath)?.path || getDefaultDownloadsPath();
 
     const result = await dialog.showOpenDialog(mainWindow || undefined, {
         title,
@@ -2007,10 +1745,11 @@ async function pickDirectory(payload) {
         };
     }
 
-    return {
-        canceled: false,
-        path: result.filePaths[0]
-    };
+    try {
+        return { canceled: false, path: folderGrants.grant(result.filePaths[0]) };
+    } catch (_error) {
+        return { canceled: true, message: "Select a dedicated, existing directory without links." };
+    }
 }
 
 function cleanInputPath(value) {
@@ -2408,8 +2147,13 @@ function buildStepPlan(stepKey, rawConfig) {
             warnings.push("jq was detected in the WinGet package folder and injected into PATH for this run.");
         }
 
-        const modelIdsPath = getWorkflowModelIdsPath();
-        fs.writeFileSync(modelIdsPath, `${modelIdsText}\n`, "utf8");
+        let modelIdsPath;
+        try {
+            modelIdsPath = getWorkflowModelIdsPath();
+            writePrivateText(modelIdsPath, `${modelIdsText}\n`);
+        } catch (_error) {
+            return { accepted: false, message: "The private workflow ID file could not be written." };
+        }
 
         const scriptPath = path.join(scriptRoot, "1_mmf_download_metadata.sh");
         if (!ensureFileExists(scriptPath)) {
@@ -2749,6 +2493,14 @@ handleDesktopIpc("desktop:check-dependencies", async () => {
 });
 
 handleDesktopIpc("desktop:install-missing-dependencies", async () => {
+    const { response } = await dialog.showMessageBox(mainWindow, {
+        type: "warning",
+        message: "Install missing applications with the system package manager?",
+        buttons: ["Cancel", "Install"],
+        defaultId: 0,
+        cancelId: 0
+    });
+    if (response !== 1) return { success: false, log: "Dependency installation canceled." };
     return installMissingDependencies();
 });
 

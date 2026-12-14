@@ -68,14 +68,14 @@ function readRecord(file) {
     return result;
 }
 
-function writePrivateRecord(file, record) {
+function writePrivateText(file, content) {
     const folder = path.dirname(file);
     const stage = fs.mkdtempSync(path.join(folder, ".settings-"));
     const pending = path.join(stage, "pending");
     try {
         const handle = fs.openSync(pending, "wx", 0o600);
         try {
-            fs.writeFileSync(handle, JSON.stringify(record, null, 2), "utf8");
+            fs.writeFileSync(handle, content, "utf8");
             fs.fsyncSync(handle);
         } finally {
             fs.closeSync(handle);
@@ -92,6 +92,10 @@ function writePrivateRecord(file, record) {
     } finally {
         fs.rmSync(stage, { recursive: true, force: true });
     }
+}
+
+function writePrivateRecord(file, record) {
+    writePrivateText(file, JSON.stringify(record, null, 2));
 }
 
 function createDesktopCredentialStore({
@@ -281,4 +285,4 @@ function createDesktopCredentialStore({
     return { getPreferences, savePreferences, getSession, setSession, status, remember, removeLegacy, migrateLegacy, clearSession };
 }
 
-module.exports = { createDesktopCredentialStore, withoutSecrets, writePrivateRecord, credentialScope, scopePreferences };
+module.exports = { createDesktopCredentialStore, withoutSecrets, writePrivateRecord, writePrivateText, credentialScope, scopePreferences };
