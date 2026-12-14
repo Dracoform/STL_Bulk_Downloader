@@ -3045,7 +3045,7 @@ handleDesktopIpc("desktop:open-mmf-login", async () => {
             saved.cookie || saved.medusaJwt || saved.medusaPublishableKey
         );
 
-        return await openMmfLoginWindow(saved.mmfAccountId ? saved.mmfUsername : "", {
+        return await openMmfLoginWindow({ id: saved.mmfAccountId, username: saved.mmfUsername }, {
             forceLogin: !hasSavedSession
         });
     } catch (error) {

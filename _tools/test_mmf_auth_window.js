@@ -139,3 +139,13 @@ test("publishable key capture is bound to the active auth window and reset after
     window.webContents.emit("did-start-navigation");
     assert.equal((await auth.captureMmfSession()).medusaPublishableKey, "");
 });
+
+test("reopening uses a verified account profile or falls back to the approved homepage", async () => {
+    const { auth } = loadAuth();
+    const profile = await auth.openMmfLoginWindow({ id: "42", username: "fixture-user_1" });
+    assert.equal(profile.url, "https://www.myminifactory.com/users/fixture-user_1");
+    for (const account of ["legacy-name", { username: "unverified" }, { id: "42", username: "../other" }]) {
+        const fallback = await auth.openMmfLoginWindow(account);
+        assert.equal(fallback.url, "https://www.myminifactory.com/");
+    }
+});

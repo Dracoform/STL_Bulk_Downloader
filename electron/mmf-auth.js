@@ -101,13 +101,12 @@ function buildCookieHeader(cookies) {
     return scopedCookieHeader(cookies.map(({ name, value }) => `${name}=${value}`).join("; "));
 }
 
-function profileUrlForUsername(username) {
-    const normalized = String(username || "").trim();
-    if (!normalized) {
+function profileUrlForUsername(account) {
+    const username = typeof account?.username === "string" ? account.username.trim() : "";
+    if (!/^\d+$/.test(account?.id || "") || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(username)) {
         return "";
     }
-
-    return `https://www.myminifactory.com/users/${encodeURIComponent(normalized)}`;
+    return `${MMF_ORIGIN}/users/${encodeURIComponent(username)}`;
 }
 
 async function readLocalStorageSnapshot(webContents) {
@@ -136,26 +135,7 @@ async function readLocalStorageSnapshot(webContents) {
                 }
             };
 
-            let username = read("mmf_username") || read("username") || "";
-            const pathMatch = window.location.pathname.match(/\\/users\\/([^/]+)/i);
-            if (pathMatch && pathMatch[1]) {
-                username = pathMatch[1];
-            }
-
-            if (!username) {
-                const profileLink = document.querySelector('a[href*="/users/"]');
-                if (profileLink) {
-                    const linkMatch = profileLink.getAttribute("href").match(/\\/users\\/([^/?#]+)/i);
-                    if (linkMatch && linkMatch[1]) {
-                        username = linkMatch[1];
-                    }
-                }
-            }
-
-            return JSON.stringify({
-                medusaJwt: read("medusa_auth_token"),
-                username
-            });
+            return JSON.stringify({ medusaJwt: read("medusa_auth_token") });
         })()` }]);
 
         if (webContents.isDestroyed() || webContents.getURL() !== initialUrl) {
@@ -164,7 +144,6 @@ async function readLocalStorageSnapshot(webContents) {
         const parsed = JSON.parse(raw);
         return {
             medusaJwt: typeof parsed.medusaJwt === "string" ? parsed.medusaJwt.trim() : "",
-            username: typeof parsed.username === "string" ? parsed.username.trim() : "",
             publishableKey: capturedPublishableKeys.get(webContents.id) || ""
         };
     } catch (_error) {
@@ -231,7 +210,7 @@ async function readLocalStorageWithFallback() {
     }
 }
 
-async function resolveMmfBrowseUrl(preferredUsername = "", options = {}) {
+async function resolveMmfBrowseUrl(account = null, options = {}) {
     const forceLogin = Boolean(options && options.forceLogin);
 
     if (forceLogin) {
@@ -250,10 +229,10 @@ async function resolveMmfBrowseUrl(preferredUsername = "", options = {}) {
         };
     }
 
-    const username = String(preferredUsername || "").trim();
-    if (username) {
+    const profileUrl = profileUrlForUsername(account);
+    if (profileUrl) {
         return {
-            url: profileUrlForUsername(username),
+            url: profileUrl,
             mode: "profile"
         };
     }
@@ -264,9 +243,9 @@ async function resolveMmfBrowseUrl(preferredUsername = "", options = {}) {
     };
 }
 
-async function openMmfLoginWindow(preferredUsername = "", options = {}) {
+async function openMmfLoginWindow(account = null, options = {}) {
     ensurePublishableKeyCapture();
-    const target = await resolveMmfBrowseUrl(preferredUsername, options);
+    const target = await resolveMmfBrowseUrl(account, options);
 
     if (loginWindow && !loginWindow.isDestroyed()) {
         loginWindow.focus();
@@ -380,7 +359,6 @@ async function captureMmfSession() {
         ok: true,
         cookie,
         medusaJwt: storage.medusaJwt,
-        medusaUsername: storage.username,
         medusaPublishableKey: storage.publishableKey || "",
         hasMedusaJwt: Boolean(storage.medusaJwt),
         hasPublishableKey: Boolean(storage.publishableKey),
