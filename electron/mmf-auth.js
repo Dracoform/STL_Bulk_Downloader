@@ -17,6 +17,13 @@ const allowedAuthContents = new Map();
 const capturedPublishableKeys = new Map();
 const navigationRevisions = new WeakMap();
 
+// The storefront writes its JWT to localStorage asynchronously after the load
+// event (hydration), so a single read right after did-finish-load can see an
+// empty token even for a valid session. Retry for a short budget while the
+// page and cookies stay stable. Tests can shrink this via __mmfAuthOverrides.
+const JWT_READ_ATTEMPTS = Number(globalThis.__mmfAuthOverrides?.jwtReadAttempts) || 10;
+const JWT_READ_DELAY_MS = 500;
+
 function getMmfSession() {
     return session.fromPartition(MMF_PARTITION);
 }
@@ -200,8 +207,20 @@ async function readStableBrowserSession(expectedCookie, generation) {
         const { webContents } = window;
         const { timedOut } = await waitForPageLoad(webContents);
         if (timedOut || generation !== authGeneration) return null;
-        const snapshot = await readLocalStorageSnapshot(webContents);
-        if (!snapshot) return null;
+
+        // Re-read until the JWT appears or the retry budget is spent; every
+        // attempt re-verifies URL and navigation revision, so a navigation or
+        // a destroyed window ends the loop with a null snapshot.
+        let snapshot = null;
+        for (let attempt = 0; attempt < JWT_READ_ATTEMPTS; attempt++) {
+            if (generation !== authGeneration) return null;
+            snapshot = await readLocalStorageSnapshot(webContents);
+            if (!snapshot) return null;
+            if (snapshot.medusaJwt) break;
+            if (attempt + 1 < JWT_READ_ATTEMPTS) await delay(JWT_READ_DELAY_MS);
+        }
+        if (generation !== authGeneration) return null;
+
         const finalCookie = buildCookieHeader(await getAllMmfCookies());
         if (finalCookie !== expectedCookie || !snapshot.isCurrent()) return null;
         return snapshot;
@@ -210,6 +229,10 @@ async function readStableBrowserSession(expectedCookie, generation) {
     } finally {
         if (!visible && !window.isDestroyed()) window.close();
     }
+}
+
+function delay(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 async function resolveMmfBrowseUrl(account = null, options = {}) {
@@ -333,6 +356,32 @@ async function clearMmfBrowserSession() {
     return { browser, legacyBrowser, ok: browser.storage && browser.cache && legacyBrowser.storage && legacyBrowser.cache };
 }
 
+function captureDiagnostics({ storage, pageInitialized, cookieNames }) {
+    // Sanitized: presence booleans and cookie NAMES only — never values.
+    return {
+        cookiesPresent: Boolean(cookieNames?.length),
+        cookieNames: Array.isArray(cookieNames) ? cookieNames : [],
+        jwtPresent: Boolean(storage?.medusaJwt),
+        publishableKeyPresent: Boolean(storage?.publishableKey),
+        pageInitialized: Boolean(pageInitialized)
+    };
+}
+
+function failureResult(stage, message, extra = {}) {
+    const { storage, pageInitialized, cookieNames, ...rest } = extra;
+    return {
+        ok: false,
+        failedStage: stage,
+        message,
+        ...(storage ? {
+            medusaJwt: "",
+            medusaPublishableKey: "",
+            diagnostics: captureDiagnostics({ storage, pageInitialized, cookieNames })
+        } : { diagnostics: captureDiagnostics({ storage: null, pageInitialized, cookieNames }) }),
+        ...rest
+    };
+}
+
 async function captureMmfSession() {
     ensurePublishableKeyCapture();
     const generation = authGeneration;
@@ -349,13 +398,11 @@ async function captureMmfSession() {
 
     if (!hasPhpSessid && !hasCfClearance && mmfCookies.length === 0) {
         const opened = await openMmfLoginWindow("", { forceLogin: true });
-        return {
-            ok: false,
+        return failureResult("cookies-missing", "No MMF session found. Sign in in the window that opened, then click Capture session again.", {
             openedLoginWindow: true,
-            message: "No MMF session found. Sign in in the window that opened, then click Capture session again.",
-            cookieNames,
-            browseMode: opened.mode
-        };
+            browseMode: opened.mode,
+            storage: null, pageInitialized: false, cookieNames
+        });
     }
 
     if (!hasPhpSessid || !hasCfClearance) {
@@ -373,31 +420,59 @@ async function captureMmfSession() {
             loginWindow.focus();
         }
 
-        return {
-            ok: false,
+        return failureResult("cookies-incomplete", `Session incomplete. Missing: ${missing.join(", ")}. Finish login in the MMF window, then capture again.`, {
             openedLoginWindow: true,
-            message: `Session incomplete. Missing: ${missing.join(", ")}. Finish login in the MMF window, then capture again.`,
-            cookieNames
-        };
+            storage: null, pageInitialized: false, cookieNames
+        });
     }
 
     const storage = await readStableBrowserSession(cookie, generation);
     if (generation !== authGeneration) {
         return { ok: false, message: "The browser session changed during capture." };
     }
-    if (!storage || initialCookieRevision !== cookieRevision) {
-        return { ok: false, medusaJwt: "", message: "The browser session changed during capture." };
+    if (!storage) {
+        return failureResult("browser-session-unread", "The MMF page could not be read for capture. Try again once the MMF window shows your account.", {
+            storage: {}, pageInitialized: false, cookieNames
+        });
+    }
+    if (initialCookieRevision !== cookieRevision) {
+        return failureResult("browser-session-changed", "The browser session changed during capture.", {
+            storage, pageInitialized: true, cookieNames
+        });
+    }
+    if (!cookie) {
+        return failureResult("cookies-ambiguous", "The browser returned ambiguous session cookies. Sign in again, then capture.", {
+            storage, pageInitialized: true, cookieNames
+        });
+    }
+
+    if (!storage.medusaJwt) {
+        // Do not open a second window while the user's login window is up.
+        if (generation === authGeneration && (!loginWindow || loginWindow.isDestroyed())) {
+            await openMmfLoginWindow("", {});
+        }
+        return failureResult("jwt-empty", "The MMF page did not expose its Medusa JWT. Browse to your MMF profile page in the MMF window, wait for it to finish loading, then capture again.", {
+            openedLoginWindow: Boolean(loginWindow && !loginWindow.isDestroyed()),
+            storage, pageInitialized: true, cookieNames
+        });
+    }
+
+    if (!storage.publishableKey) {
+        return failureResult("publishable-key-empty", "The publishable API key was not seen yet. Browse to your MMF profile page in the MMF window, wait for it to finish loading, then capture again.", {
+            storage, pageInitialized: true, cookieNames
+        });
     }
 
     return {
         ok: true,
         cookie,
         medusaJwt: storage.medusaJwt,
-        medusaPublishableKey: storage.publishableKey || "",
+        medusaPublishableKey: storage.publishableKey,
         hasMedusaJwt: Boolean(storage.medusaJwt),
         hasPublishableKey: Boolean(storage.publishableKey),
         cookieNames,
-        capturedAt: new Date().toISOString()
+        capturedAt: new Date().toISOString(),
+        diagnostics: captureDiagnostics({ storage, pageInitialized: true, cookieNames })
     };
 }
 
