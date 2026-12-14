@@ -118,14 +118,29 @@ function createDesktopCredentialStore({
 }) {
     let active;
     let initialized = false;
+    let lastProtectionCheck;
+    const revokedFile = `${protectedFile}.revoked`;
+
+    function isRevoked() {
+        // Any readable marker, including one damaged after publication,
+        // prevents automatic activation of the old ciphertext.
+        try {
+            fs.lstatSync(revokedFile);
+            return true;
+        } catch (error) {
+            if (error.code === "ENOENT") return false;
+            throw error;
+        }
+    }
 
     function protectionAvailable() {
         try {
-            return safeStorage.isEncryptionAvailable() && (platform !== "linux"
-                || PROTECTED_LINUX_BACKENDS.has(safeStorage.getSelectedStorageBackend()));
+            lastProtectionCheck = Boolean(safeStorage.isEncryptionAvailable() && (platform !== "linux"
+                || PROTECTED_LINUX_BACKENDS.has(safeStorage.getSelectedStorageBackend())));
         } catch (_error) {
-            return false;
+            lastProtectionCheck = false;
         }
+        return lastProtectionCheck;
     }
 
     function getPreferences() {
@@ -159,7 +174,7 @@ function createDesktopCredentialStore({
 
     function protectedCredentials() {
         const record = readRecord(protectedFile);
-        if (!record) return null;
+        if (!record || isRevoked()) return null;
         const credentials = decryptProtected(record);
         return record.version === 2 && !migrationCommitted(record) ? null : credentials;
     }
@@ -195,8 +210,10 @@ function createDesktopCredentialStore({
             legacy = "unreadable";
         }
         try {
-            const saved = protectedCredentials();
-            remembered = saved ? "available" : readRecord(protectedFile) ? "incomplete" : "none";
+            const protectedRecord = readRecord(protectedFile);
+            if (protectedRecord) {
+                remembered = isRevoked() ? "revoked" : protectedCredentials() ? "available" : "incomplete";
+            }
         } catch (_error) {
             remembered = "unreadable";
         }
@@ -204,7 +221,10 @@ function createDesktopCredentialStore({
         return {
             legacy,
             remembered,
-            canProtect: protectionAvailable(),
+            // Querying Keychain may block on a system prompt. On macOS,
+            // leave availability unchecked until an opted-in store is used.
+            canProtect: platform === "darwin" ? typeof safeStorage.isEncryptionAvailable === "function" : protectionAvailable(),
+            protectionAvailable: lastProtectionCheck ?? null,
             hasPhpSession: /(?:^|;\s*)PHPSESSID=[^;\s]/i.test(session.cookie),
             hasCfClearance: /(?:^|;\s*)cf_clearance=[^;\s]/i.test(session.cookie),
             hasMedusaJwt: Boolean(session.medusaJwt),
@@ -258,6 +278,7 @@ function createDesktopCredentialStore({
             return { ok: false, code: "protected-unavailable" };
         }
         try {
+            if (isRevoked()) return { ok: false, code: "protected-clear-pending" };
             // A locked or corrupt remembered session requires explicit removal.
             protectedCredentials();
             saveProtected(credentials);
@@ -291,6 +312,7 @@ function createDesktopCredentialStore({
         }
 
         try {
+            if (isRevoked()) return { ok: false, code: "protected-clear-pending" };
             const snapshot = fs.readFileSync(legacyFile);
             const old = JSON.parse(snapshot.toString("utf8"));
             assertCredentialShape(old);
@@ -354,11 +376,24 @@ function createDesktopCredentialStore({
 
     function clearSession() {
         setSession(null);
+        let revoked = false;
+        try {
+            writePrivateRecord(revokedFile, { version: 1 });
+            revoked = true;
+        } catch (_error) {
+            // A successful deletion still clears protected storage. Report any
+            // remaining copy separately when the marker cannot be written.
+        }
         try {
             fs.rmSync(protectedFile, { force: true });
+        } catch (_error) {
+            return { ok: false, code: "protected-removal-failed", revoked };
+        }
+        try {
+            fs.rmSync(revokedFile, { force: true });
             return { ok: true };
         } catch (_error) {
-            return { ok: false, code: "protected-removal-failed" };
+            return { ok: false, code: "revocation-marker-retained", revoked: true };
         }
     }
 

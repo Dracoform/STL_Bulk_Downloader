@@ -175,3 +175,28 @@ test("an account replacement swaps the full in-memory credential set and isolate
     assert.equal(isolated.downloadRoot, "/local");
     assert.equal(isolated.catalogScope, undefined);
 });
+
+test("macOS memory-only status leaves Keychain unopened until an explicit remember action", (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stl-macos-vault-fixture-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    let checks = 0;
+    const store = createDesktopCredentialStore({
+        legacyFile: path.join(dir, "legacy.json"),
+        preferencesFile: path.join(dir, "preferences.json"),
+        protectedFile: path.join(dir, "protected.json"),
+        platform: "darwin",
+        safeStorage: {
+            isEncryptionAvailable() {
+                checks++;
+                return false;
+            }
+        }
+    });
+    assert.equal(store.status().protectionAvailable, null);
+    store.setSession(fixture);
+    assert.equal(store.status().hasPhpSession, true);
+    assert.equal(checks, 0);
+    assert.equal(store.remember(true).code, "protected-unavailable");
+    assert.equal(store.status().protectionAvailable, false);
+    assert.equal(checks, 1);
+});
