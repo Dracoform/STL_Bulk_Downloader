@@ -62,12 +62,15 @@ function extractZip(archivePath, destinationDir) {
     fs.mkdirSync(destinationDir, { recursive: true });
 
     if (process.platform === "win32") {
+        // Use the .NET ZipFile API directly: Expand-Archive's 3-argument
+        // ExtractToDirectory call is not available in PowerShell 7.
         execFileSync(
             "powershell",
             [
                 "-NoProfile",
                 "-Command",
-                `Expand-Archive -Path '${archivePath.replace(/'/g, "''")}' -DestinationPath '${destinationDir.replace(/'/g, "''")}' -Force`
+                "Add-Type -AssemblyName System.IO.Compression.FileSystem; " +
+                `[System.IO.Compression.ZipFile]::ExtractToDirectory('${archivePath.replace(/'/g, "''")}', '${destinationDir.replace(/'/g, "''")}')`
             ],
             { stdio: "inherit" }
         );
