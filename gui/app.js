@@ -3120,10 +3120,10 @@ async function refreshModelJsonList() {
     }
 }
 
-function normalizeWorkspacePath(value) {
+async function normalizeWorkspacePath(value) {
     if (mmfDesktopApi && typeof mmfDesktopApi.normalizeNativePath === "function") {
         try {
-            return mmfDesktopApi.normalizeNativePath(value) || "";
+            return await mmfDesktopApi.normalizeNativePath(value) || "";
         } catch (_error) {
             return typeof value === "string" ? value.trim() : "";
         }
@@ -4798,7 +4798,7 @@ if (elements.downloadRootInput) {
             return;
         }
 
-        const normalized = normalizeWorkspacePath(elements.downloadRootInput.value);
+        const normalized = await normalizeWorkspacePath(elements.downloadRootInput.value);
         if (normalized && normalized !== elements.downloadRootInput.value.trim()) {
             elements.downloadRootInput.value = normalized;
             scheduleSettingsSave();

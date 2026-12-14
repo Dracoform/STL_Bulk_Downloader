@@ -2262,6 +2262,10 @@ handleDesktopIpc("desktop:check-workspace", async (_event, payload) => {
     return checkWorkspaceAuthorization(payload?.path);
 });
 
+handleDesktopIpc("desktop:normalize-native-path", (_event, payload) => {
+    return normalizeNativePath(typeof payload?.value === "string" ? payload.value : "");
+});
+
 handleDesktopIpc("desktop:open-path", async (_event, payload) => {
     return openPathInShell(payload);
 });

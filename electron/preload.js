@@ -1,5 +1,8 @@
 const { contextBridge, ipcRenderer } = require("electron");
-const { normalizeNativePath } = require("./native-path");
+
+// Sandboxed preloads may only require a fixed Electron allowlist — local
+// modules are unavailable, so all helper logic (e.g. native path
+// normalization) lives in the main process and is reached over IPC.
 
 contextBridge.exposeInMainWorld("desktopApi", {
     checkDependencies: () => ipcRenderer.invoke("desktop:check-dependencies"),
@@ -23,7 +26,7 @@ contextBridge.exposeInMainWorld("desktopApi", {
     openMmfLogin: () => ipcRenderer.invoke("desktop:open-mmf-login"),
     captureMmfSession: () => ipcRenderer.invoke("desktop:capture-mmf-session"),
     checkWorkspace: (payload) => ipcRenderer.invoke("desktop:check-workspace", payload),
-    normalizeNativePath: (value) => normalizeNativePath(value, { platform: process.platform }),
+    normalizeNativePath: (value) => ipcRenderer.invoke("desktop:normalize-native-path", { value }),
     validateMmfSession: (payload) => ipcRenderer.invoke("desktop:validate-mmf-session", payload),
     closeMmfLogin: () => ipcRenderer.invoke("desktop:close-mmf-login"),
     clearMmfBrowserSession: () => ipcRenderer.invoke("desktop:clear-mmf-browser-session"),
