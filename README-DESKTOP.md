@@ -8,7 +8,7 @@ Desktop app (Electron) + Bash/PowerShell scripts to bulk-download **your** MyMin
 2. **Open MyMiniFactory** → sign in → **Capture session**
 3. **Auto load my IDs** (catalog loads in pages of 25 from the store API)
 4. Remove any models you do not want from the list
-5. **Execute Pipeline** (Step 1 metadata → Step 2 test → Step 2 full)
+5. **Start download**. On macOS this uses the originals backup. The legacy Step 1 and Step 2 scripts are separate.
 
 See also: [DESKTOP_EXE.md](DESKTOP_EXE.md) (build installer), [CHANGELOG.md](CHANGELOG.md).
 
@@ -30,12 +30,16 @@ See also: [DESKTOP_EXE.md](DESKTOP_EXE.md) (build installer), [CHANGELOG.md](CHA
 
 ## Auth
 
-- Primary: embedded browser + **Capture session** (encrypted storage when OS keychain is available).
+- Primary: embedded browser + **Capture session**. Credentials stay in memory until you explicitly choose **Remember session** using supported OS storage.
 - Fallback: **Advanced → manual credentials** in the Configuration panel.
 
-## macOS dependencies (Steps 1–2)
+## macOS originals backup
 
-The desktop app and CLI support the system Bash on macOS. Install `jq` for metadata processing. Full Step 2 also requires `zip` and `unzip`, which macOS normally supplies in `/usr/bin`. The app checks both before starting full Step 2.
+Run the development app with `npm run dev` after installing the locked dependencies. Select a dedicated workspace in the native folder picker, select the model IDs, then click **Start download**. The macOS workflow uses the app's bundled Node runtime and the system `/usr/bin/unzip` for ZIP integrity tests. It fetches the individual files declared in the model metadata and leaves ZIP bytes intact. The optional CLI ZIP export is a separate workflow.
+
+**MMF Originals** contains one JSON receipt for each completed model declaration. Its `directory` field identifies the stored generation relative to MMF Originals. In Finder, press **Command–Shift–Period** to show the hidden `.objects` directory. Each receipt records declared names, stored filenames, byte counts and SHA-256 digests. A missing declared size is recorded as `null`. Unpublished stages do not have a receipt and should not be treated as complete.
+
+A retry fetches the current declaration and checks the existing receipt and local hashes. A changed declaration can publish a separate generation. A damaged or missing file under an existing receipt stops that model and preserves the earlier files. The app does not infer a remote byte revision from a matching filename and size. Use a single authorized account session and a dedicated local folder for a supervised development trial.
 
 ## Windows dependencies (Steps 1–2)
 

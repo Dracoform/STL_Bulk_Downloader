@@ -23,6 +23,9 @@
       "*.sh",
       "mmf-metadata.jq",
       "electron/mmf-download.js",
+      "electron/mmf-originals.js",
+      "electron/desktop-credential-store.js",
+      "electron/originals-zip.js",
       "electron/mmf-metadata.js",
       "electron/mmf-request-policy.js",
       "electron/mmf-public-network.js",
@@ -43,6 +46,8 @@
       "mmf-metadata.jq",
       "*.ps1",
       "*.md",
+      "!AGENTS.md",
+      "!.audit/**/*",
       "LICENSE",
       "package.json"
     ],

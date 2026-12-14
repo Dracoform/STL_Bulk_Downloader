@@ -15,6 +15,7 @@ const assetVariables = [
     "MMF_MAX_NAME_LENGTH"
 ];
 const stepVariables = new Map([
+    ["originals", ["ELECTRON_RUN_AS_NODE"]],
     ["step1", [...downloadVariables, "MMF_METADATA_DELAY_SEC", "MMF_DOWNLOAD_ROOT", "MMF_MODEL_IDS_PATH"]],
     ["step2-test", assetVariables],
     ["step2-full", assetVariables],

@@ -147,6 +147,8 @@ let modelSearchQuery = "";
 let downloadRootHistory = [];
 let lastStableDownloadRoot = "";
 let batchProgressState = createDefaultBatchProgressState();
+let originalsBatchRoot = "";
+let lastTerminalRun = null;
 let activeBatchPlan = null;
 // Declared up here with the other run state because setRunButtonsState() reads
 // autoBatchRunning, and that runs during start-up -- a `let` further down the
@@ -853,6 +855,7 @@ function getOrderedValidModelIds() {
 }
 
 function getCompletedModelIdSet() {
+    if (runtimePlatform === "darwin" && originalsBatchRoot !== getActiveDownloadsPath()) return new Set();
     return new Set(sanitizeNumericIdList(batchProgressState.completedIds));
 }
 
@@ -874,7 +877,7 @@ function getCurrentBatchLimit() {
 
 function getNextBatchPlan() {
     const pendingIds = getPendingModelIds();
-    const limit = getCurrentBatchLimit();
+    const limit = runtimePlatform === "darwin" ? Math.min(500, getCurrentBatchLimit()) : getCurrentBatchLimit();
     const ids = Number.isFinite(limit)
         ? pendingIds.slice(0, limit)
         : pendingIds;
@@ -1999,6 +2002,7 @@ function applyCredentialStatus(status) {
     managedSession = status || {};
     if (changed) {
         cancelAutoBatch();
+        originalsBatchRoot = "";
         activeBatchPlan = null;
         sessionPipelineCompletedIds.clear();
         modelIdCatalogCache = [];
@@ -2014,7 +2018,7 @@ function applyCredentialStatus(status) {
     document.getElementById("credentialStorageHint").textContent = status?.legacy === "unreadable"
         ? "Legacy credential storage could not be read. You can sign in for a session in memory."
         : "Fresh sign-in is recommended. You can remove the ignored legacy entries or explicitly migrate them to protected storage."
-            + (status?.canProtect ? "" : " Protected storage is unavailable on this device.");
+            + (status?.protectionAvailable === false ? " The last protected-storage check failed." : "");
     document.getElementById("rememberSessionControl").hidden = !status?.canProtect || !status?.hasPhpSession;
 }
 
@@ -2914,6 +2918,7 @@ function getActiveDownloadsPath() {
 
 function getActiveStlFilesPath() {
     const downloadsPath = getActiveDownloadsPath();
+    if (downloadsPath && runtimePlatform === "darwin") return `${downloadsPath.replace(/\/+$/, "")}/MMF Originals`;
     if (downloadsPath) {
         if (downloadsPath.endsWith("\\") || downloadsPath.endsWith("/")) {
             return `${downloadsPath}stl_files`;
@@ -3288,6 +3293,14 @@ async function loadRuntimeInfo() {
         });
         runtimeInfoCache = runtime;
         runtimePlatform = runtime.platform || "unknown";
+        if (runtimePlatform === "darwin") {
+            document.getElementById("originalsBackupHint")?.classList.remove("hidden");
+            elements.testModeCheck.closest("label")?.classList.add("hidden");
+            elements.autoBatchSubfolders?.closest("label")?.classList.add("hidden");
+            if (originalsBatchRoot !== getActiveDownloadsPath()) batchProgressState.completedIds = [];
+            updateBatchStatusUi();
+            setRunButtonsState();
+        }
         // Which build is actually running should be visible without digging:
         // a run was debugged for an hour against a version that did not have
         // the fix in it.
@@ -3325,7 +3338,7 @@ function collectExecutionConfig() {
 function validateBeforeRun(stepKey) {
     const state = buildRequirementState();
 
-    if (stepKey === "step1") {
+    if (stepKey === "step1" || stepKey === "originals") {
         if (!state.cookieState.hasPhpSession || !state.cookieState.hasCfClearance) {
             return "Step 1 requires both PHPSESSID and cf_clearance.";
         }
@@ -3391,7 +3404,7 @@ async function startWorkflowStep(stepKey, label, options = {}) {
         };
     }
 
-    const needsLiveSession = stepKey === "step1" || stepKey === "step2-test" || stepKey === "step2-full";
+    const needsLiveSession = stepKey === "originals" || stepKey === "step1" || stepKey === "step2-test" || stepKey === "step2-full";
     if (needsLiveSession) {
         const sessionCheck = await checkMmfSessionFromUi(true);
         if (sessionCheck?.expired || sessionCheck?.reason === "account-mismatch") {
@@ -3460,13 +3473,20 @@ async function startWorkflowStep(stepKey, label, options = {}) {
 }
 
 function waitForRunCompletion(runId) {
+    if (lastTerminalRun?.runId === runId) return Promise.resolve(lastTerminalRun);
     return new Promise((resolve) => {
         pendingRunResolvers.set(runId, resolve);
     });
 }
 
 function beginBatchPipeline(plan) {
+    const originals = runtimePlatform === "darwin";
+    if (originals && originalsBatchRoot !== getActiveDownloadsPath()) {
+        batchProgressState.completedIds = [];
+        originalsBatchRoot = getActiveDownloadsPath();
+    }
     activeBatchPlan = {
+        originals,
         ids: sanitizeNumericIdList(plan.ids),
         batchMode: plan.batchMode,
         startedAt: new Date().toISOString(),
@@ -3507,7 +3527,7 @@ function finalizeBatchPipelineSuccess() {
     // Write the ledger before anything else can go wrong. These folders get
     // uploaded and deleted; without this, deleting them means downloading the
     // whole catalogue again next time the creator adds a model.
-    if (mmfDesktopApi && mmfDesktopApi.recordDownloadedIds && completedNow.length > 0) {
+    if (!activeBatchPlan.originals && mmfDesktopApi && mmfDesktopApi.recordDownloadedIds && completedNow.length > 0) {
         const ledgerRoot = getActiveDownloadsPath();
         if (ledgerRoot) {
             Promise.resolve(mmfDesktopApi.recordDownloadedIds({ basePath: ledgerRoot, ids: completedNow, sessionRevision: activeBatchPlan.sessionRevision }))
@@ -3616,9 +3636,14 @@ async function executePipeline(sessionRevision = managedSession.revision) {
     pipelineRunning = true;
     beginBatchPipeline(batchPlan);
     await saveSettingsNow();
+    if (!activeBatchPlan || sessionRevision !== managedSession.revision) {
+        pipelineRunning = false;
+        setRunButtonsState();
+        return;
+    }
 
     const runTestStep = elements.testModeCheck.checked;
-    const pipelineSteps = [
+    const pipelineSteps = activeBatchPlan.originals ? [{ key: "originals", label: "Originals backup" }] : [
         { key: "step1", label: "Step 1" },
         ...(runTestStep ? [{ key: "step2-test", label: "Step 2 Test" }] : []),
         { key: "step2-full", label: "Step 2 Full" }
@@ -3639,11 +3664,15 @@ async function executePipeline(sessionRevision = managedSession.revision) {
         return;
     }
 
-    appendRunLog("[pipeline] Existing files are skipped automatically (resume-safe).");
+    appendRunLog(activeBatchPlan?.originals
+        ? "[pipeline] Matching backup receipts and file hashes are checked before reuse."
+        : "[pipeline] Existing files are skipped automatically (resume-safe).");
 
     try {
         for (const step of pipelineSteps) {
-            if (step.key === "step1") {
+            if (step.key === "originals") {
+                setPipelineProgressPhase("assets", "Backing up originals", `Verifying files for ${batchPlan.ids.length} model(s)…`);
+            } else if (step.key === "step1") {
                 setPipelineProgressPhase(
                     "metadata",
                     "Downloading JSON metadata",
@@ -3667,7 +3696,8 @@ async function executePipeline(sessionRevision = managedSession.revision) {
                 silent: true,
                 sessionRevision,
                 configOverride: {
-                    modelIdsText: batchPlan.ids.join("\n")
+                    modelIdsText: batchPlan.ids.join("\n"),
+                    downloadRoot: activeBatchPlan?.downloadRoot
                 }
             });
             if (!startResult || !startResult.accepted) {
@@ -3693,6 +3723,18 @@ async function executePipeline(sessionRevision = managedSession.revision) {
             if (sessionRevision !== managedSession.revision) {
                 finalizeBatchPipelineFailure("The active session changed.", "interrupted");
                 return;
+            }
+            if (step.key === "originals" && outcome.type === "completed") {
+                const checked = new Set(sanitizeNumericIdList(outcome.completedIds));
+                const completed = batchPlan.ids.filter((id) => checked.has(id));
+                batchProgressState.completedIds = [...new Set([...batchProgressState.completedIds, ...completed])];
+                if (!outcome.success || completed.length !== batchPlan.ids.length) {
+                    const reasons = [...new Set((outcome.outcomes || []).map((item) => item.reason).filter(Boolean))];
+                    const message = `Verified ${completed.length} of ${batchPlan.ids.length} models.${reasons.length ? ` Incomplete: ${reasons.join(", ")}.` : ""}`;
+                    setRunStatus(message, "bad");
+                    finalizeBatchPipelineFailure(message);
+                    return;
+                }
             }
             if (outcome.type === "completed" && outcome.success) {
                 appendRunLog(`[pipeline] ${step.label} completed successfully.`);
@@ -3751,6 +3793,10 @@ async function executePipeline(sessionRevision = managedSession.revision) {
 // is pruned to whatever catalogue is currently loaded, so switching creators
 // and coming back would otherwise look like nothing had ever been downloaded.
 async function markAlreadyDownloadedFromDisk(options = {}) {
+    if (runtimePlatform === "darwin") {
+        if (!options.silent) setStatus("The originals backup checks existing receipts when it runs.", "neutral");
+        return null;
+    }
     const silent = Boolean(options.silent);
     if (!mmfDesktopApi || !mmfDesktopApi.scanDownloadedIds) {
         return null;
@@ -3938,7 +3984,7 @@ async function runAutoBatches() {
             // Every batch gets its own folder, including the first: otherwise
             // batch 1 lands in the creator folder and batch 2 becomes "_1",
             // so folder N holds batch N+1 for the rest of the run.
-            if (!(await moveToNextBatchFolder())) {
+            if (runtimePlatform !== "darwin" && !(await moveToNextBatchFolder())) {
                 setAutoBatchStatus("Stopped: could not prepare the next batch folder.", "bad");
                 break;
             }
@@ -4129,6 +4175,20 @@ function handleWorkflowState(payload) {
         return;
     }
 
+    if (payload.type === "originals-progress") {
+        if (payload.runId === activeRunId) {
+            const { modelId, status, reason } = payload.outcome;
+            appendRunLog(`[originals] Model ${modelId}: ${status}${reason ? ` (${reason})` : ""}.`,
+                status === "incomplete" ? "stderr" : "stdout");
+            if (activeBatchPlan?.originals && pipelineProgressState.visible) {
+                pipelineProgressState.detail = `Processed ${payload.resolved} of ${payload.total} models.`;
+                pipelineProgressState.percent = Math.min(99, Math.round(100 * payload.resolved / payload.total));
+                renderPipelineProgressUi();
+            }
+        }
+        return;
+    }
+
     if (payload.runId) {
         latestRunId = payload.runId;
     }
@@ -4146,6 +4206,7 @@ function handleWorkflowState(payload) {
     }
 
     if (payload.type === "stopped") {
+        lastTerminalRun = payload;
         const waiter = pendingRunResolvers.get(payload.runId);
         if (waiter) {
             pendingRunResolvers.delete(payload.runId);
@@ -4162,6 +4223,7 @@ function handleWorkflowState(payload) {
     }
 
     if (payload.type === "completed") {
+        lastTerminalRun = payload;
         const waiter = pendingRunResolvers.get(payload.runId);
         if (waiter) {
             pendingRunResolvers.delete(payload.runId);
@@ -4188,6 +4250,7 @@ function handleWorkflowState(payload) {
     }
 
     if (payload.type === "error") {
+        lastTerminalRun = payload;
         const waiter = pendingRunResolvers.get(payload.runId);
         if (waiter) {
             pendingRunResolvers.delete(payload.runId);
@@ -4304,6 +4367,8 @@ if (elements.clearSessionBtn) {
             const legacyMessage = result.stores?.legacy && result.stores.legacy !== "none"
                 ? " Ignored legacy settings remain on disk." : "";
             if (!result.ok) {
+                const protectedMessage = result.credentialStatus?.remembered === "revoked"
+                    ? " Protected credentials remain on disk and are blocked from reopening." : "";
                 const pending = [
                     result.workflowStopped === false && "workflow termination",
                     result.stores?.protected === false && (result.credentialStatus?.remembered === "unreadable"
@@ -4311,7 +4376,7 @@ if (elements.clearSessionBtn) {
                     result.stores?.browser && (!result.stores.browser.cache || !result.stores.browser.storage) && "browser session",
                     result.stores?.legacyBrowser && (!result.stores.legacyBrowser.cache || !result.stores.legacyBrowser.storage) && "legacy browser session"
                 ].filter(Boolean);
-                setStatus((result.message || `Session clearing was incomplete${pending.length ? ` (${pending.join(", ")})` : ""}. Try again.`) + legacyMessage, "warn");
+                setStatus((result.message || `Session clearing was incomplete${pending.length ? ` (${pending.join(", ")})` : ""}. Try again.`) + protectedMessage + legacyMessage, "warn");
                 return;
             }
 
@@ -4710,10 +4775,11 @@ updatePathHelperHint();
 
 Promise.resolve()
     .then(() => loadCategoryTaxonomyFromDesktop())
+    .then(() => loadRuntimeInfo())
     .then(() => loadSavedSettings())
+    .then(() => loadRuntimeInfo())
     .then(() => recoverInterruptedBatchState())
     .then(() => checkMmfSessionFromUi(true))
-    .then(() => loadRuntimeInfo())
     .then(() => refreshModelJsonList())
     .then(() => runDependencyCheck());
 

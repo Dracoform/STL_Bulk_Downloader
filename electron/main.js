@@ -11,6 +11,8 @@ const { createMmfJsonTransport } = require("./mmf-json-transport");
 const { createWorkflowLogFilter } = require("./workflow-diagnostics");
 const { createFolderGrants } = require("./folder-grants");
 const { createDownloadHistory } = require("./download-history");
+const { ORIGINALS_DIRECTORY, MODEL_ID } = require("./mmf-originals");
+const { createOriginalsOutcomes } = require("./originals-outcomes");
 const { stopProcessGroup, waitForProcessClose } = require("./workflow-process");
 const { buildWorkflowEnvironment, writeWorkflowCredential } = require("./workflow-environment");
 const { spawn, spawnSync } = require("child_process");
@@ -947,6 +949,20 @@ function checkZipPackaging(bash = checkBash()) {
 }
 
 function getDependencySummary() {
+    if (isMac) {
+        const unzip = "/usr/bin/unzip";
+        const installed = isExecutableFile(unzip);
+        return {
+            isWindows: false,
+            isMac: true,
+            canInstall: false,
+            installMethod: "manual",
+            missingRequired: installed ? [] : ["unzip"],
+            dependencies: [{ key: "unzip", displayName: "macOS UnZip", required: true,
+                installed, version: "", path: installed ? unzip : "", packageId: "",
+                note: "Used to verify original ZIP archives without extracting them." }]
+        };
+    }
     const bash = checkBash();
     const jq = checkJq();
     const zipPackaging = checkZipPackaging(bash);
@@ -1164,6 +1180,19 @@ function ensureWorkflowPermissions(stepKey, rawConfig) {
     const saved = loadPreferencesFromDisk();
     const stlPath = runtime.stlFilesPath;
 
+    if (isMac) {
+        if (stepKey !== "originals") return { ok: false, message: "Use Start download for macOS originals backup." };
+        try {
+            const { path: root } = folderGrants.requirePath(runtime.downloadsPath);
+            fs.accessSync(root, fs.constants.W_OK);
+            const { dev, ino } = fs.statSync(root);
+            folderGrants.requirePath(root);
+            return { ok: true, root, rootIdentity: { dev, ino } };
+        } catch (_error) {
+            return { ok: false, message: "Use the native folder picker to choose a writable backup folder." };
+        }
+    }
+
     if (stepKey === "step2-full") {
         const archiveTools = checkZipPackaging();
         if (!archiveTools.installed) return { ok: false, message: archiveTools.note };
@@ -1235,6 +1264,7 @@ function getRuntimeInfo(rawConfig) {
         scriptRoot: resolved.scriptRoot,
         downloadsPath: resolved.downloadsPath,
         stlFilesPath: resolved.stlFilesPath,
+        originalsPath: isMac ? path.join(resolved.downloadsPath, ORIGINALS_DIRECTORY) : "",
         downloadRoot: resolved.customDownloadRoot,
         usingDefaultDownloadRoot: !resolved.customDownloadRoot,
         isPackaged: app.isPackaged,
@@ -1825,7 +1855,12 @@ function startProcessRun(plan) {
         warnings: plan.warnings || []
     });
 
-    const stdout = createWorkflowLogFilter(desktopCredentials.getSession(), (text) => emitWorkflowLog(runId, "stdout", text));
+    const originals = plan.originals ? createOriginalsOutcomes(plan.originals.models, (outcome, resolved, total) => {
+        emitWorkflowState({ type: "originals-progress", runId, outcome, resolved, total });
+    }) : null;
+    const stdout = createWorkflowLogFilter(desktopCredentials.getSession(), (text) => {
+        if (!originals?.receive(text)) emitWorkflowLog(runId, "stdout", text);
+    });
     const stderr = createWorkflowLogFilter(desktopCredentials.getSession(), (text) => emitWorkflowLog(runId, "stderr", text));
     child.stdout.on("data", stdout.push);
     child.stderr.on("data", stderr.push);
@@ -1843,7 +1878,7 @@ function startProcessRun(plan) {
         activeRun = null;
         emitWorkflowState(runRecord.stopRequested
             ? { type: "stopped", runId, code, signal }
-            : { type: "completed", runId, code, signal, success: code === 0 });
+            : { type: "completed", runId, code, signal, ...(originals?.finish(code) || { success: code === 0 }) });
     }
 
     child.on("close", (code, signal) => {
@@ -1854,7 +1889,7 @@ function startProcessRun(plan) {
     });
     runRecord.finish = () => finishRun(runRecord.closeResult?.code, runRecord.closeResult?.signal);
 
-    writeWorkflowCredential(child.stdin, plan.cookie);
+    writeWorkflowCredential(child.stdin, plan.originals ? JSON.stringify(plan.originals) : plan.cookie);
 
     return {
         accepted: true,
@@ -1866,7 +1901,7 @@ function startProcessRun(plan) {
     };
 }
 
-function buildStepPlan(stepKey, rawConfig) {
+function buildStepPlan(stepKey, rawConfig, permissions) {
     const config = rawConfig && typeof rawConfig === "object" ? rawConfig : {};
     const runtime = resolveWorkflowPaths(config);
     const scriptRoot = runtime.scriptRoot;
@@ -1877,6 +1912,28 @@ function buildStepPlan(stepKey, rawConfig) {
     const cookie = scopedCookieHeader(saved.cookie);
     if ((stepKey === "step1" || stepKey === "step2-test" || stepKey === "step2-full") && /[\x00-\x1f\x7f]/.test(cookie)) {
         return { accepted: false, message: "The MMF cookie contains an invalid control character." };
+    }
+    if (stepKey === "originals") {
+        const rawIds = typeof config.modelIdsText === "string" ? config.modelIdsText.trim().split(/\s+/) : [];
+        const models = [...new Set(rawIds)];
+        if (!cookie || !models.length || models.length > 500 || models.some((id) => !MODEL_ID.test(id))) {
+            return { accepted: false, message: "Supply both MMF cookies and select 1 to 500 valid model IDs." };
+        }
+        const script = path.join(scriptRoot, "electron", "mmf-originals.js");
+        if (!ensureFileExists(script) || !isExecutableFile("/usr/bin/unzip")) {
+            return { accepted: false, message: "The originals worker and macOS unzip are required." };
+        }
+        return {
+            accepted: true,
+            stepKey,
+            label: "Back up originals",
+            command: process.execPath,
+            args: [script],
+            cwd: permissions.root,
+            env: { ELECTRON_RUN_AS_NODE: "1" },
+            originals: { root: permissions.root, rootIdentity: permissions.rootIdentity,
+                models, scope: credentialScope(saved), cookie }
+        };
     }
     const modelIdsText = normalizeModelIdsText(config.modelIdsText || saved.modelIdsText || "");
     const categorySelectionSource = config.categorySelection !== undefined
@@ -2291,6 +2348,7 @@ handleDesktopIpc("desktop:scan-downloaded-ids", async (_event, payload) => {
 });
 
 handleDesktopIpc("desktop:record-downloaded-ids", async (_event, payload) => {
+    if (isMac) return { ok: false, message: "macOS originals use verified publication receipts." };
     if (logoutInProgress || sessionBlockedReason() || (payload?.sessionRevision !== undefined && staleSession(payload.sessionRevision))) {
         return { ok: false, code: "stale-session" };
     }
@@ -2453,6 +2511,7 @@ handleDesktopIpc("desktop:clear-mmf-browser-session", async () => {
         return {
             ok: browser.ok && local.ok && stopped,
             workflowStopped: stopped,
+            protectedSessionSuppressed: local.revoked === true,
             stores: { memory: true, protected: local.ok, browser: browser.browser, legacyBrowser: browser.legacyBrowser,
                 legacy: credentialStatus.legacy },
             credentialStatus
@@ -2523,7 +2582,7 @@ handleDesktopIpc("desktop:start-workflow-step", async (_event, payload) => {
     if (staleSession(revision) || sessionBlockedReason()) {
         return { accepted: false, message: "The active session changed. Retry from the current account." };
     }
-    const plan = buildStepPlan(stepKey, payload ? payload.config : null);
+    const plan = buildStepPlan(stepKey, payload ? payload.config : null, permissionCheck);
     if (!plan.accepted) {
         return {
             accepted: false,
