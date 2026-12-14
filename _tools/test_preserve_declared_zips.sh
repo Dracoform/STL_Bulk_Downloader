@@ -8,6 +8,10 @@ ROOT="$(mktemp -d)" || { echo "FAIL: mktemp -d" >&2; exit 1; }
 trap 'rm -rf -- "$ROOT"' EXIT
 source "$SCRIPT_DIR/mmf-archive-tools.sh" || { echo "FAIL: source mmf-archive-tools.sh" >&2; exit 1; }
 resolve_step2_archive_tools >/dev/null || { echo "FAIL: resolve_step2_archive_tools (host=$(archive_system 2>&1), zip=$(resolve_bundled_zip_executable 2>&1), unzip=$(resolve_archive_tool unzip 2>&1))" >&2; exit 1; }
+# Inspect archives with the same unzip executable the app resolves (bundled
+# unzip.exe on Windows hosts, native unzip on POSIX) instead of assuming one
+# is on PATH.
+UNZIP_BIN="$(resolve_unzip_executable)"
 JQ_CMD="$(command -v jq)" || { echo "FAIL: jq not on PATH" >&2; exit 1; }
 PYTHON="$(command -v python3 || command -v python)" || { echo "FAIL: python not on PATH" >&2; exit 1; }
 FUNCS="$ROOT/step2-functions.sh"
@@ -58,7 +62,7 @@ JSON
     check "grouped: no merged model archive created" \
           "0" "$(cd "$dir" && ls The_Last_Hearth_Inn.zip 2>/dev/null | wc -l | tr -d ' ')"
     check "grouped: contents intact inside a kept archive" \
-          "floor1.stl" "$(unzip -Z1 "${dir}/BUILDING_LV1.zip" 2>/dev/null | tr -d '\r')"
+          "floor1.stl" "$("$UNZIP_BIN" -Z1 "${dir}/BUILDING_LV1.zip" 2>/dev/null | tr -d '\r')"
 }
 
 # ---------------------------------------------------------------- scenario 2
@@ -77,7 +81,7 @@ JSON
           "Junk_Barricades.zip" "$(cd "$dir" && ls *.zip 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
     check "loose: both meshes inside it" \
           "part-a.stl part-b.stl" \
-          "$(unzip -Z1 "${dir}/Junk_Barricades.zip" 2>/dev/null | tr -d '\r' | sort | tr '\n' ' ' | sed 's/ $//')"
+          "$("$UNZIP_BIN" -Z1 "${dir}/Junk_Barricades.zip" 2>/dev/null | tr -d '\r' | sort | tr '\n' ' ' | sed 's/ $//')"
 }
 
 # ---------------------------------------------------------------- scenario 3
@@ -96,7 +100,7 @@ JSON
     check "mixed: creator archive kept AND extras packed" \
           "Bases.zip Example_Model_B.zip" "$got"
     check "mixed: kept archive still holds its own file" \
-          "base.stl" "$(unzip -Z1 "${dir}/Bases.zip" 2>/dev/null | tr -d '\r')"
+          "base.stl" "$("$UNZIP_BIN" -Z1 "${dir}/Bases.zip" 2>/dev/null | tr -d '\r')"
 }
 
 # ---------------------------------------------------------------- scenario 4
@@ -114,7 +118,7 @@ JSON
           "Old_Behaviour.zip" "$(cd "$dir" && ls *.zip 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
     check "opt-out: both meshes merged in" \
           "floor1.stl floor2.stl" \
-          "$(unzip -Z1 "${dir}/Old_Behaviour.zip" 2>/dev/null | tr -d '\r' | sort | tr '\n' ' ' | sed 's/ $//')"
+          "$("$UNZIP_BIN" -Z1 "${dir}/Old_Behaviour.zip" 2>/dev/null | tr -d '\r' | sort | tr '\n' ' ' | sed 's/ $//')"
 }
 
 # ---------------------------------------------------------------- scenario 5
