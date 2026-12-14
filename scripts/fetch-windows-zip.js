@@ -16,7 +16,9 @@ const BIN_ZIP_URL =
     "https://downloads.sourceforge.net/project/gnuwin32/zip/3.0/zip-3.0-bin.zip";
 const DEP_ZIP_URL =
     "https://downloads.sourceforge.net/project/gnuwin32/zip/3.0/zip-3.0-dep.zip";
-const REQUIRED_FILES = ["zip.exe", "zip32z64.dll", "bzip2.dll"];
+const UNZIP_URL =
+    "https://downloads.sourceforge.net/project/gnuwin32/unzip/5.51-1/unzip-5.51-1-bin.zip";
+const REQUIRED_FILES = ["zip.exe", "zip32z64.dll", "bzip2.dll", "unzip.exe", "unzip32.dll"];
 
 function download(url, destPath) {
     return new Promise((resolve, reject) => {
@@ -91,9 +93,13 @@ async function main() {
     console.log("Downloading GnuWin32 zip 3.0 binaries...");
     await download(BIN_ZIP_URL, binArchive);
     await download(DEP_ZIP_URL, depArchive);
+    console.log("Downloading GnuWin32 unzip 5.51 binaries...");
+    const unzipArchive = path.join(tmpDir, "unzip-bin.zip");
+    await download(UNZIP_URL, unzipArchive);
 
     extractZip(binArchive, extractRoot);
     extractZip(depArchive, extractRoot);
+    extractZip(unzipArchive, extractRoot);
 
     const sourceBin = path.join(extractRoot, "bin");
     if (!fs.existsSync(path.join(sourceBin, "zip.exe"))) {

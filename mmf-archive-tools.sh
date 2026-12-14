@@ -59,7 +59,25 @@ resolve_zip_executable() {
     printf '%s\n' "$candidate"
 }
 
+resolve_bundled_unzip_executable() {
+    is_windows_archive_host || return 1
+    local candidate
+    for candidate in "$SCRIPT_DIR/tools/unzip.exe" "$SCRIPT_DIR/unzip.exe"; do
+        if [[ -f "$candidate" && -x "$candidate" ]]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+
+    return 1
+}
+
 resolve_unzip_executable() {
+    local candidate
+    if candidate="$(resolve_bundled_unzip_executable)"; then
+        printf '%s\n' "$candidate"
+        return 0
+    fi
     resolve_archive_tool unzip
 }
 

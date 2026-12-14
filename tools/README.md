@@ -10,6 +10,8 @@ On Windows, Git Bash often does **not** include `zip`, and other apps (e.g. MiKT
 |------|---------|
 | `zip.exe` | Info-ZIP 3.0 (GnuWin32 build, July 2008) |
 | `zip32z64.dll` | Zip64 support |
+| `unzip.exe` | Info-ZIP 5.51 (GnuWin32 build) — ZIP integrity tests |
+| `unzip32.dll` | unzip support library |
 | `bzip2.dll` | Required dependency |
 
 ## License
