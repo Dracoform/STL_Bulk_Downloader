@@ -28,6 +28,7 @@ const { CUSTOMER_PROFILE_URL, requestMmfJson, scopedCookieHeader } = require("./
 
 const isWindows = process.platform === "win32";
 const isMac = process.platform === "darwin";
+const sessionOnly = process.env.MMF_SESSION_ONLY === "1";
 const APP_STORAGE_DIR = "MyMiniFactoryBulkDownloader";
 
 let mainWindow = null;
@@ -381,7 +382,8 @@ const desktopCredentials = createDesktopCredentialStore({
     legacyFile: getSettingsFilePath(),
     preferencesFile: path.join(app.getPath("userData"), "desktop-preferences.json"),
     protectedFile: path.join(app.getPath("userData"), "desktop-credentials.json"),
-    safeStorage
+    safeStorage,
+    sessionOnly
 });
 
 function loadPreferencesFromDisk(scope = credentialScope(desktopCredentials.getSession())) {
@@ -478,7 +480,7 @@ function authorizeShopResponse(response) {
     return result;
 }
 
-async function validateStoredMmfSession(signal) {
+async function validateStoredMmfSession(signal, purpose) {
     const revision = sessionRevision;
     if (logoutInProgress) return sessionResult("stale", "Local session clearing is in progress.");
     const blockedReason = sessionBlockedReason();
@@ -491,8 +493,13 @@ async function validateStoredMmfSession(signal) {
     if (!cookie) {
         return sessionResult("missing", "No usable MMF session. Sign in and capture a session.");
     }
+    if (purpose === "download") {
+        return sessionResult("download-captured", "Download cookies captured. You can start with a manual model ID.",
+            { downloadReady: true, cookieVerified: false });
+    }
     if (!medusaJwt || !medusaPublishableKey) {
-        return sessionResult("partial", "Account verification still requires a JWT and publishable key.", { partial: true });
+        return sessionResult("partial", "Catalog access needs a JWT and publishable key. You can download using a manual model ID.",
+            { partial: true, downloadReady: true, cookieVerified: false });
     }
 
     try {
@@ -2401,6 +2408,7 @@ handleDesktopIpc("desktop:import-session", async (_event, payload) => {
 });
 
 handleDesktopIpc("desktop:change-credential-storage", async (_event, action) => {
+    if (sessionOnly) return { ok: false, code: "session-only", credentialStatus: currentCredentialStatus() };
     const choices = {
         migrate: {
             title: "Migrate legacy credentials?",
@@ -2555,7 +2563,7 @@ handleDesktopIpc("desktop:validate-mmf-session", async (_event, payload) => {
     if (payload?.sessionRevision !== undefined && staleSession(payload.sessionRevision)) {
         return { ...sessionResult("stale", "The session changed before verification."), credentialStatus: currentCredentialStatus() };
     }
-    const result = await sessionWork.run(validateStoredMmfSession);
+    const result = await sessionWork.run((signal) => validateStoredMmfSession(signal, payload?.purpose));
     return { ...result, credentialStatus: currentCredentialStatus() };
 });
 

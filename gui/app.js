@@ -1891,6 +1891,12 @@ function updateSessionStatusBadge(result) {
         return;
     }
 
+    if (result.downloadReady) {
+        elements.sessionStatus.classList.add("session-status-ok");
+        elements.sessionStatus.textContent = result.message;
+        return;
+    }
+
     if (result.valid && !result.partial) {
         elements.sessionStatus.classList.add("session-status-ok");
         const captured = result.sessionCapturedAt
@@ -1905,7 +1911,7 @@ function updateSessionStatusBadge(result) {
     elements.sessionStatus.textContent = result.message || "Shop verification is unavailable.";
 }
 
-async function checkMmfSessionFromUi(silent = false) {
+async function checkMmfSessionFromUi(silent = false, purpose = "download") {
     if (!mmfDesktopApi || !mmfDesktopApi.validateMmfSession) {
         if (!silent) {
             setStatus("Session check is available only in desktop mode.", "warn");
@@ -1914,7 +1920,7 @@ async function checkMmfSessionFromUi(silent = false) {
     }
 
     try {
-        const result = await mmfDesktopApi.validateMmfSession({ sessionRevision: managedSession.revision });
+        const result = await mmfDesktopApi.validateMmfSession({ sessionRevision: managedSession.revision, purpose });
         if (result?.credentialStatus && result.credentialStatus.revision >= (managedSession.revision ?? 0)) {
             applyCredentialStatus(result.credentialStatus);
         }
@@ -1922,7 +1928,7 @@ async function checkMmfSessionFromUi(silent = false) {
         updateSessionStatusBadge(result);
 
         if (!silent) {
-            if (result && result.valid) {
+            if (result && (result.valid || result.downloadReady)) {
                 setStatus(result.message || "Session looks valid.", result.partial ? "warn" : "ok");
             } else if (result && result.expired) {
                 clearSessionFieldsInForm();
@@ -1999,6 +2005,7 @@ let managedSession = {};
 
 function applyCredentialStatus(status) {
     const changed = managedSession.revision !== undefined && status?.revision !== managedSession.revision;
+    const keepManualIds = changed && !managedSession.hasPhpSession && status?.hasPhpSession && modelIdCatalogCache.length === 0;
     managedSession = status || {};
     if (changed) {
         cancelAutoBatch();
@@ -2007,8 +2014,10 @@ function applyCredentialStatus(status) {
         sessionPipelineCompletedIds.clear();
         modelIdCatalogCache = [];
         batchProgressState = sanitizeBatchProgressState();
-        setModelIdEntriesFromText("");
-        if (elements.manualRetryIdsInput) elements.manualRetryIdsInput.value = "";
+        if (!keepManualIds) {
+            setModelIdEntriesFromText("");
+            if (elements.manualRetryIdsInput) elements.manualRetryIdsInput.value = "";
+        }
     }
     const legacy = document.getElementById("legacyCredentialOptions");
     const showLegacy = ["plaintext", "encrypted", "unreadable"].includes(status?.legacy);
@@ -2650,28 +2659,11 @@ async function captureMmfSessionFromUi() {
         applyCredentialStatus(session.credentialStatus);
         refreshDashboard();
         scheduleSettingsSave();
-        await checkMmfSessionFromUi(true);
-
-        const missing = [];
-        if (!session.hasMedusaJwt) {
-            missing.push("medusa_auth_token");
-        }
-        if (!session.hasPublishableKey) {
-            missing.push("x-publishable-api-key");
-        }
-
-        if (missing.length > 0) {
-            setStatus(
-                `Session captured (cookie OK). Still missing: ${missing.join(", ")}. Open your MMF profile in the sign-in window, then capture again.`,
-                "warn"
-            );
-            return;
-        }
-
-        setStatus("MMF session captured and applied.", "ok");
-
-        if (modelIdEntries.length === 0) {
-            await autoLoadOwnModelIds({ silent: true });
+        const downloadSession = await checkMmfSessionFromUi(true);
+        if (downloadSession?.downloadReady) {
+            setStatus("Download session captured. Select a folder and use Start download with your model IDs.", "ok");
+        } else if (downloadSession) {
+            setStatus(downloadSession.message, "warn");
         }
     } catch (err) {
         setStatus(`Session capture failed: ${String(err?.message || err)}`, "bad");

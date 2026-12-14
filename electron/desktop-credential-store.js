@@ -114,6 +114,7 @@ function createDesktopCredentialStore({
     protectedFile,
     safeStorage,
     platform = process.platform,
+    sessionOnly = false,
     write = writePrivateRecord
 }) {
     let active;
@@ -144,7 +145,7 @@ function createDesktopCredentialStore({
     }
 
     function getPreferences() {
-        return withoutSecrets(readRecord(preferencesFile) ?? readRecord(legacyFile) ?? {});
+        return withoutSecrets(readRecord(preferencesFile) ?? (sessionOnly ? {} : readRecord(legacyFile)) ?? {});
     }
 
     function savePreferences(preferences) {
@@ -180,7 +181,7 @@ function createDesktopCredentialStore({
     }
 
     function getSession() {
-        if (!initialized) {
+        if (!initialized && !sessionOnly) {
             initialized = true;
             try {
                 active = protectedCredentials();
@@ -197,6 +198,12 @@ function createDesktopCredentialStore({
     }
 
     function status() {
+        if (sessionOnly) {
+            return {
+                legacy: "none", remembered: "none", canProtect: false, protectionAvailable: null,
+                sessionOnly: true, ...sessionFlags()
+            };
+        }
         let legacy = "none";
         let remembered = "none";
         try {
@@ -217,7 +224,6 @@ function createDesktopCredentialStore({
         } catch (_error) {
             remembered = "unreadable";
         }
-        const session = getSession();
         return {
             legacy,
             remembered,
@@ -225,6 +231,13 @@ function createDesktopCredentialStore({
             // leave availability unchecked until an opted-in store is used.
             canProtect: platform === "darwin" ? typeof safeStorage.isEncryptionAvailable === "function" : protectionAvailable(),
             protectionAvailable: lastProtectionCheck ?? null,
+            ...sessionFlags()
+        };
+    }
+
+    function sessionFlags() {
+        const session = getSession();
+        return {
             hasPhpSession: /(?:^|;\s*)PHPSESSID=[^;\s]/i.test(session.cookie),
             hasCfClearance: /(?:^|;\s*)cf_clearance=[^;\s]/i.test(session.cookie),
             hasMedusaJwt: Boolean(session.medusaJwt),
@@ -267,6 +280,7 @@ function createDesktopCredentialStore({
     }
 
     function remember(confirmed) {
+        if (sessionOnly) return { ok: false, code: "session-only" };
         if (confirmed !== true) {
             return { ok: false, code: "consent-required" };
         }
@@ -289,6 +303,7 @@ function createDesktopCredentialStore({
     }
 
     function removeLegacy(confirmed) {
+        if (sessionOnly) return { ok: false, code: "session-only" };
         if (confirmed !== true) {
             return { ok: false, code: "consent-required" };
         }
@@ -304,6 +319,7 @@ function createDesktopCredentialStore({
     }
 
     function migrateLegacy(confirmed) {
+        if (sessionOnly) return { ok: false, code: "session-only" };
         if (confirmed !== true) {
             return { ok: false, code: "consent-required" };
         }
@@ -376,6 +392,7 @@ function createDesktopCredentialStore({
 
     function clearSession() {
         setSession(null);
+        if (sessionOnly) return { ok: true };
         let revoked = false;
         try {
             writePrivateRecord(revokedFile, { version: 1 });

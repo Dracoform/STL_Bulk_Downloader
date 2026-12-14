@@ -74,7 +74,7 @@
                 <summary>Not connecting?</summary>
 
                 <div class="button-row">
-                    <button id="checkSessionBtn" type="button" class="btn btn-secondary">Check session</button>
+                    <button id="checkSessionBtn" type="button" class="btn btn-secondary">Check download session</button>
                     <button id="clearSessionBtn" type="button" class="btn btn-secondary">Clear session</button>
                     <button id="validateBtn" type="button" class="btn btn-secondary">Re-check everything</button>
                 </div>
@@ -205,9 +205,9 @@
             </details>
 
             <details class="advanced-panel">
-                <summary>Retry failed models, or export the list</summary>
+                <summary>Enter model IDs manually or export the list</summary>
 
-                <label for="manualRetryIdsInput">Model IDs to retry</label>
+                <label for="manualRetryIdsInput">Model IDs</label>
                 <textarea id="manualRetryIdsInput" rows="4" placeholder="153318&#10;228967" spellcheck="false"></textarea>
                 <p class="hint">One numeric ID per line, or comma separated. Use the same download folder — files already on disk are skipped.</p>
                 <div class="button-row">

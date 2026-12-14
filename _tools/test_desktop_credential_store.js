@@ -33,7 +33,8 @@ function setup(t, overrides = {}) {
         ...overrides.safeStorage
     };
     const make = (write) => createDesktopCredentialStore({
-        legacyFile, preferencesFile, protectedFile, safeStorage, platform: "linux", write
+        legacyFile, preferencesFile, protectedFile, safeStorage, platform: "linux", write,
+        sessionOnly: overrides.sessionOnly
     });
     const createLegacy = () => {
         const content = JSON.stringify({ ...fixture, downloadRoot: "/fixture-library" });
@@ -199,4 +200,28 @@ test("macOS memory-only status leaves Keychain unopened until an explicit rememb
     assert.equal(store.remember(true).code, "protected-unavailable");
     assert.equal(store.status().protectionAvailable, false);
     assert.equal(checks, 1);
+});
+
+test("an explicitly session-only store leaves existing protected and legacy records untouched", (t) => {
+    const f = setup(t, {
+        sessionOnly: true,
+        safeStorage: {
+            isEncryptionAvailable() { assert.fail("Session-only startup probed the Keychain"); }
+        }
+    });
+    const legacy = f.createLegacy();
+    fs.writeFileSync(f.protectedFile, "fixture protected record");
+    const store = f.make();
+
+    assert.equal(store.status().sessionOnly, true);
+    assert.deepEqual(store.getSession(), empty);
+    assert.deepEqual(store.getPreferences(), {});
+    store.setSession(fixture);
+    assert.equal(store.status().hasPhpSession, true);
+    assert.equal(store.remember(true).code, "session-only");
+    assert.equal(store.migrateLegacy(true).code, "session-only");
+    assert.equal(store.clearSession().ok, true);
+    assert.deepEqual(store.getSession(), empty);
+    assert.equal(fs.readFileSync(f.protectedFile, "utf8"), "fixture protected record");
+    assert.equal(fs.readFileSync(f.legacyFile, "utf8"), legacy);
 });
