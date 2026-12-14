@@ -1,5 +1,11 @@
 const assert = require("node:assert/strict");
 const { spawn, spawnSync } = require("node:child_process");
+const { checkBash } = require("../electron/bash-resolver");
+
+// Resolve Bash the way the application does; hand Bash forward-slash paths on
+// Windows (backslash paths are mangled by Bash escape processing).
+const bashExecutable = checkBash().installed ? checkBash().path : "bash";
+const toBashPath = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 const test = require("node:test");
 const { once } = require("node:events");
 const path = require("node:path");
@@ -62,13 +68,13 @@ test("postprocessing receives step settings without any MMF authentication varia
 
 test("desktop writes the cookie to worker stdin without exposing it to shell descendants", async () => {
     const script = path.resolve(__dirname, "../mmf-http.sh");
-    const child = spawn("bash", ["-c", `
+    const child = spawn(bashExecutable, ["-c", `
         source "$1"
         read_mmf_cookie || exit
         [[ "$COOKIE" == fixture-cookie ]] || exit 1
         if IFS= read -r unexpected; then exit 2; fi
         bash -c '[[ -z "\${COOKIE+x}" && -z "\${MMF_COOKIE+x}" ]]'
-    `, "fixture", script], {
+    `, "fixture", toBashPath(script)], {
         env: buildWorkflowEnvironment("step1", process.env, { MMF_COOKIE: "fixture-ambient" }),
         stdio: ["pipe", "ignore", "pipe"]
     });
@@ -79,8 +85,8 @@ test("desktop writes the cookie to worker stdin without exposing it to shell des
 test("missing and invalid protected input stop before a workflow can make requests", () => {
     const script = path.resolve(__dirname, "../mmf-http.sh");
     for (const input of ["", "fixture-cookie\r\n"]) {
-        const child = spawnSync("bash", ["-c", 'source "$1"; read_mmf_cookie || exit; exit 1',
-            "fixture", script], { input, encoding: "utf8", env: { ...process.env, MMF_COOKIE: "fixture-legacy" } });
+        const child = spawnSync(bashExecutable, ["-c", 'source "$1"; read_mmf_cookie || exit; exit 1',
+            "fixture", toBashPath(script)], { input, encoding: "utf8", env: { ...process.env, MMF_COOKIE: "fixture-legacy" } });
         assert.equal(child.status, 90);
         assert.match(child.stderr, /Download incomplete: missing or invalid cookie input/);
         assert.doesNotMatch(child.stderr, /fixture-cookie|fixture-legacy/);

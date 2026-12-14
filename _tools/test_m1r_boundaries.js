@@ -172,7 +172,7 @@ test("reopening after interruption following legacy cleanup sees one committed s
 });
 
 test("POSIX workflow stop confirms the child group exited", { skip: process.platform === "win32" }, async (t) => {
-    const child = spawn("/bin/bash", ["-c", 'trap \'wait; exit\' TERM; sleep 40 & printf "ready\\n"; wait'], {
+    const child = spawn(bashInfo.path, ["-c", 'trap \'wait; exit\' TERM; sleep 40 & printf "ready\\n"; wait'], {
         detached: true,
         stdio: ["ignore", "pipe", "ignore"]
     });

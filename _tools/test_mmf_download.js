@@ -1,12 +1,20 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { spawnSync } = require("node:child_process");
+const { checkBash } = require("../electron/bash-resolver");
 const { mkdtemp, readFile, rm, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
 const { Readable } = require("node:stream");
 const { download } = require("../electron/mmf-download");
 const { publicLookup } = require("../electron/mmf-public-network");
+
+// Resolve Bash the way the application does (Git Bash on Windows, native Bash
+// on POSIX), and hand Bash forward-slash paths: a Windows backslash path is
+// mangled by Bash escape processing, which breaks the script's own
+// sibling-locating logic (${BASH_SOURCE%/*}).
+const bashExecutable = checkBash().installed ? checkBash().path : "bash";
+const toBashPath = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 
 const whole = "https://www.myminifactory.com/download/123";
 const individual = whole + "?downloadfile=example.stl";
@@ -128,10 +136,10 @@ test("public resolver pins checked records and rejects private or mixed answers"
 
 test("shell bridge reports blocked transfer as incomplete and keeps signed URLs out of diagnostics", () => {
     const script = path.resolve(__dirname, "../mmf-http.sh");
-    const result = spawnSync("bash", ["-c", 'source "$1"; mmf_http_download file "$2" "$3" application/octet-stream',
-        "fixture", script, "https://example.invalid/?sig=hidden-fixture-value", "unused-output"], {
+    const result = spawnSync(bashExecutable, ["-c", 'source "$1"; mmf_http_download file "$2" "$3" application/octet-stream',
+        "fixture", toBashPath(script), "https://example.invalid/?sig=hidden-fixture-value", "unused-output"], {
         encoding: "utf8",
-        env: { ...process.env, SCRIPT_DIR: path.dirname(script), COOKIE: cookie, MMF_HTTP_ELECTRON: "" }
+        env: { ...process.env, SCRIPT_DIR: toBashPath(path.dirname(script)), COOKIE: cookie, MMF_HTTP_ELECTRON: "" }
     });
     assert.equal(result.status, 90);
     assert.equal(result.stdout, "");
@@ -147,7 +155,7 @@ test("Step 2 test mode exits incomplete on a denied asset without echoing its UR
         files: { items: [{ filename: "fixture.stl", size: 2, download_url: "https://example.invalid/?sig=hidden-value" }] }
     }));
     const script = path.resolve(__dirname, "../mmf_download_stl_files_enhanced.sh");
-    const result = spawnSync("bash", [script, "--test"], {
+    const result = spawnSync(bashExecutable, [toBashPath(script), "--test"], {
         encoding: "utf8",
         cwd: dir,
         input: "PHPSESSID=fixture; cf_clearance=fixture\n",
