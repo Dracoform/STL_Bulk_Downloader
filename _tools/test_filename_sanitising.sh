@@ -12,10 +12,12 @@ SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/mmf_download_stl_files_enh
 FUNCS="$(mktemp)"
 trap 'rm -f "$FUNCS"' EXIT
 
-# Take the function half only; the main body needs a cookie and a catalogue.
-head -n "$(($(grep -n 'Bulk Downloader — STL/ZIP (Enhanced Edition)' "$SRC" | head -1 | cut -d: -f1) - 2))" "$SRC" > "$FUNCS"
-# shellcheck disable=SC1090
-source "$FUNCS" >/dev/null 2>&1
+# Load the production sanitizer functions without running the script's startup.
+awk '/^_fold_homoglyphs\(\)/ { emit = 1 }
+     /^FOLDER_NAMING_FORMAT=/ { exit }
+     emit { print }' "$SRC" > "$FUNCS"
+source "$FUNCS" || exit 1
+declare -F sanitize_filename >/dev/null || exit 1
 
 pass=0; fail=0
 check() { # input expected
