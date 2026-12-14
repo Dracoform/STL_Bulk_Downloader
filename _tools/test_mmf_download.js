@@ -150,10 +150,10 @@ test("Step 2 test mode exits incomplete on a denied asset without echoing its UR
     const result = spawnSync("bash", [script, "--test"], {
         encoding: "utf8",
         cwd: dir,
+        input: "PHPSESSID=fixture; cf_clearance=fixture\n",
         env: {
             ...process.env,
             MMF_HTTP_ELECTRON: "",
-            MMF_COOKIE: "PHPSESSID=fixture; cf_clearance=fixture",
             MMF_MIN_FREE_SPACE_MB: "0",
             MMF_DISK_MARGIN_MB_PER_FILE: "0",
             MMF_DISK_MARGIN_MB_MODEL: "0"

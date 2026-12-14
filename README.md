@@ -48,7 +48,7 @@ MMF Downloader
 
 ## Developer docs
 
-Standalone workflow scripts require Node.js 18 or later for HTTPS requests. The packaged desktop uses its bundled runtime. Downloads use direct HTTPS and only follow supported MyMiniFactory routes. An unsupported destination stops the workflow with an incomplete result.
+Standalone workflow scripts require Node.js 18 or later for HTTPS requests. The packaged desktop uses its bundled runtime. For standalone metadata and download commands, redirect standard input from a private file containing one cookie header value. Keep that file outside the repository and library and protect it with owner-only permissions (or the equivalent Windows ACL). Downloads use direct HTTPS and only follow supported MyMiniFactory routes. An unsupported destination stops the workflow with an incomplete result.
 
 - [README-DESKTOP.md](README-DESKTOP.md) — output layout, pacing, environment variables
 - [CHANGELOG.md](CHANGELOG.md) — release notes

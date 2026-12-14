@@ -6,7 +6,7 @@ const windowsVariables = [
     "SystemRoot", "WINDIR", "ComSpec", "PATHEXT", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
     "APPDATA", "LOCALAPPDATA", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"
 ];
-const downloadVariables = ["MMF_COOKIE", "MMF_HTTP_ELECTRON", "MMF_EMIT_PROGRESS"];
+const downloadVariables = ["MMF_HTTP_ELECTRON", "MMF_EMIT_PROGRESS"];
 const assetVariables = [
     ...downloadVariables, "MMF_STL_FILE_DELAY_SEC", "MMF_IMAGE_DELAY_SEC", "MMF_MODEL_IDS_FILTER",
     "MMF_CATEGORY_SELECTION_JSON", "MMF_CATEGORY_SELECTION_TAG_NAMES_JSON", "MMF_NAMING_FORMAT",
@@ -40,4 +40,11 @@ function buildWorkflowEnvironment(step, ambient, configured = {}, platform = pro
     return environment;
 }
 
-module.exports = { buildWorkflowEnvironment };
+function writeWorkflowCredential(stdin, cookie) {
+    // The launcher handles process failure separately. EPIPE can occur if a
+    // worker exits before reading, so the stream error must not crash Electron.
+    stdin.on("error", () => {});
+    stdin.end(cookie ? `${cookie}\n` : undefined);
+}
+
+module.exports = { buildWorkflowEnvironment, writeWorkflowCredential };

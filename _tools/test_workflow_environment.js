@@ -1,7 +1,9 @@
 const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const test = require("node:test");
-const { buildWorkflowEnvironment } = require("../electron/workflow-environment");
+const { once } = require("node:events");
+const path = require("node:path");
+const { buildWorkflowEnvironment, writeWorkflowCredential } = require("../electron/workflow-environment");
 
 test("POSIX workflow receives only expected variables in a child process", { skip: process.platform === "win32" }, () => {
     const ambient = {
@@ -28,7 +30,7 @@ test("POSIX workflow receives only expected variables in a child process", { ski
     }
     assert.deepEqual(observed, {
         PATH: "/approved/bin", HOME: "/fixture/home", LANG: "C.UTF-8", TMPDIR: "/fixture/tmp",
-        MMF_COOKIE: "fixture-cookie", MMF_MODEL_IDS_PATH: "/fixture/ids.txt", MMF_METADATA_DELAY_SEC: "6"
+        MMF_MODEL_IDS_PATH: "/fixture/ids.txt", MMF_METADATA_DELAY_SEC: "6"
     });
 });
 
@@ -42,7 +44,7 @@ test("Windows resolves case-insensitive platform names to one canonical key", ()
     }, "win32");
     assert.deepEqual(env, {
         PATH: "C:/approved", SystemRoot: "C:/Windows", TEMP: "C:/Temp", USERPROFILE: "C:/Users/Example",
-        MMF_COOKIE: "fixture-cookie", MMF_HTTP_ELECTRON: "C:/fixture/electron.exe", MMF_MODEL_IDS_FILTER: "123"
+        MMF_HTTP_ELECTRON: "C:/fixture/electron.exe", MMF_MODEL_IDS_FILTER: "123"
     });
 });
 
@@ -56,4 +58,39 @@ test("postprocessing receives step settings without any MMF authentication varia
     assert.deepEqual(buildWorkflowEnvironment("step4", ambient, configured, "darwin"), {
         PATH: "/bin", MMF_JSON_PATH: "/fixture/json"
     });
+});
+
+test("desktop writes the cookie to worker stdin without exposing it to shell descendants", async () => {
+    const script = path.resolve(__dirname, "../mmf-http.sh");
+    const child = spawn("bash", ["-c", `
+        source "$1"
+        read_mmf_cookie || exit
+        [[ "$COOKIE" == fixture-cookie ]] || exit 1
+        if IFS= read -r unexpected; then exit 2; fi
+        bash -c '[[ -z "\${COOKIE+x}" && -z "\${MMF_COOKIE+x}" ]]'
+    `, "fixture", script], {
+        env: buildWorkflowEnvironment("step1", process.env, { MMF_COOKIE: "fixture-ambient" }),
+        stdio: ["pipe", "ignore", "pipe"]
+    });
+    writeWorkflowCredential(child.stdin, "fixture-cookie");
+    assert.deepEqual(await once(child, "close"), [0, null]);
+});
+
+test("missing and invalid protected input stop before a workflow can make requests", () => {
+    const script = path.resolve(__dirname, "../mmf-http.sh");
+    for (const input of ["", "fixture-cookie\r\n"]) {
+        const child = spawnSync("bash", ["-c", 'source "$1"; read_mmf_cookie || exit; exit 1',
+            "fixture", script], { input, encoding: "utf8", env: { ...process.env, MMF_COOKIE: "fixture-legacy" } });
+        assert.equal(child.status, 90);
+        assert.match(child.stderr, /Download incomplete: missing or invalid cookie input/);
+        assert.doesNotMatch(child.stderr, /fixture-cookie|fixture-legacy/);
+    }
+});
+
+test("a worker that exits early does not cause an unhandled stdin error", async () => {
+    const child = spawn(process.execPath, ["-e", "process.exit(90)"], { stdio: ["pipe", "ignore", "ignore"] });
+    const closed = once(child, "close");
+    await once(child, "exit");
+    writeWorkflowCredential(child.stdin, "fixture-cookie");
+    assert.deepEqual(await closed, [90, null]);
 });

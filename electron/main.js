@@ -3,7 +3,7 @@ const path = require("path");
 const fs = require("fs");
 const https = require("https");
 const { publicLookup } = require("./mmf-public-network");
-const { buildWorkflowEnvironment } = require("./workflow-environment");
+const { buildWorkflowEnvironment, writeWorkflowCredential } = require("./workflow-environment");
 const { spawn, spawnSync } = require("child_process");
 const {
     openMmfLoginWindow,
@@ -2491,7 +2491,7 @@ function startProcessRun(plan) {
         commandLine: [plan.command, ...plan.args].join(" "),
         cwd: plan.cwd,
         stepKey: plan.stepKey,
-        cookieInUse: Boolean(plan.env && plan.env.MMF_COOKIE),
+        cookieInUse: Boolean(plan.cookie),
         cookieExpiredNotified: false,
         outputTail: ""
     };
@@ -2574,6 +2574,8 @@ function startProcessRun(plan) {
         });
     });
 
+    writeWorkflowCredential(child.stdin, plan.cookie);
+
     return {
         accepted: true,
         runId,
@@ -2593,6 +2595,9 @@ function buildStepPlan(stepKey, rawConfig) {
 
     const saved = loadSettingsFromDisk();
     const cookie = normalizeCookie(config.cookie || saved.cookie || "");
+    if ((stepKey === "step1" || stepKey === "step2-test" || stepKey === "step2-full") && /[\x00-\x1f\x7f]/.test(cookie)) {
+        return { accepted: false, message: "The MMF cookie contains an invalid control character." };
+    }
     const modelIdsText = normalizeModelIdsText(config.modelIdsText || saved.modelIdsText || "");
     const categorySelectionSource = config.categorySelection !== undefined
         ? config.categorySelection
@@ -2664,11 +2669,11 @@ function buildStepPlan(stepKey, rawConfig) {
             accepted: true,
             stepKey,
             label: "Step 1 - Download metadata",
+            cookie,
             command: bashPath,
             args: [toBashScriptPath(scriptPath)],
             cwd: scriptRoot,
             env: {
-                MMF_COOKIE: cookie,
                 MMF_HTTP_ELECTRON: toBashScriptPath(process.execPath),
                 MMF_DOWNLOAD_ROOT: downloadsPath,
                 MMF_MODEL_IDS_PATH: modelIdsPath,
@@ -2735,11 +2740,11 @@ function buildStepPlan(stepKey, rawConfig) {
             accepted: true,
             stepKey,
             label: stepKey === "step2-test" ? "Step 2 - Test mode" : "Step 2 - Full download",
+            cookie,
             command: bashPath,
             args: args.map((value, index) => (index === 0 ? toBashScriptPath(value) : value)),
             cwd: downloadsPath,
             env: {
-                MMF_COOKIE: cookie,
                 MMF_HTTP_ELECTRON: toBashScriptPath(process.execPath),
                 MMF_CATEGORY_SELECTION_JSON: categorySelectionJson,
                 MMF_CATEGORY_SELECTION_TAG_NAMES_JSON: categorySelectionTagNamesJson,

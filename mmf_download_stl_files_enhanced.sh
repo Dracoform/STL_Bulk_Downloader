@@ -18,7 +18,7 @@
 #
 # Usage:
 # 1. Run metadata downloader first (Step 1)
-# 2. Update COOKIE variable below with your session cookie
+# 2. Supply the session cookie on private standard input
 # 3. Place jq or jq.exe in same directory
 # 4. Run in test mode first: bash download_stl_files.sh --test
 # 5. If test passes, run full: bash download_stl_files.sh
@@ -47,7 +47,7 @@ NC='\033[0m' # No Color
 # 8. Scroll to "Request Headers" section
 # 9. Find the "Cookie:" header
 # 10. Copy ONLY the value (everything after "Cookie: ")
-# 11. Paste below between the single quotes
+# 11. Supply the value to the script on private standard input
 #
 # Your cookie MUST include these parts:
 # - PHPSESSID=...
@@ -55,9 +55,9 @@ NC='\033[0m' # No Color
 # - Various _ga and _pk tracking cookies
 #
 # If you're missing cf_clearance, you'll get "enable Javascript" errors
-COOKIE="${MMF_COOKIE:-REPLACE_WITH_YOUR_ACTUAL_COOKIE_STRING}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/mmf-http.sh" || exit 90
+read_mmf_cookie || exit 90
 # ============================================================================
 
 # Configuration
@@ -236,13 +236,6 @@ fi
 
 # Function to validate cookie format
 validate_cookie() {
-    if [[ "$COOKIE" == "REPLACE_WITH_YOUR_ACTUAL_COOKIE_STRING" ]]; then
-        echo -e "${RED}ERROR: Cookie not configured!${NC}"
-        echo "Please update the COOKIE variable in this script with your actual session cookie."
-        echo "See the HOW TO GET YOUR COOKIE instructions in the script."
-        return 1
-    fi
-    
     if [[ ! "$COOKIE" =~ PHPSESSID ]]; then
         echo -e "${YELLOW}WARNING: Cookie missing PHPSESSID - this may not work${NC}"
     fi
@@ -3253,7 +3246,7 @@ if [[ "$TEST_MODE" == true ]]; then
                     echo "  2. Download any file from any model"
                     echo "  3. F12 -> Network -> Find 'download' request"
                     echo "  4. Copy the Cookie header value"
-                    echo "  5. Paste into script (no extra quotes)"
+                    echo "  5. Supply the cookie on private standard input"
                 else
                     echo -e "${RED}[FAIL] TEST FAILED${NC}"
                     echo -e "${RED}Download failed (curl exit ${DOWNLOAD_LAST_CURL_EXIT}, HTTP ${DOWNLOAD_LAST_HTTP_CODE:-unknown})${NC}"
@@ -3597,7 +3590,7 @@ for json_file in "${model_json_files[@]}"; do
                     echo "  1. Log into MyMiniFactory in your browser"
                     echo "  2. Download a file manually to verify access"
                     echo "  3. Copy fresh cookie from that download request (F12 -> Network)"
-                    echo "  4. Update COOKIE variable in script"
+                    echo "  4. Supply the cookie on private standard input"
                     echo "  5. Run in test mode first: bash $(basename "$0") --test"
                     exit 1
                 fi

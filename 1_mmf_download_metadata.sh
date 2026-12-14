@@ -10,9 +10,9 @@
 # 3. Models must be owned/accessible by your account
 #
 # Usage:
-# 1. Update COOKIE variable below with your session cookie
+# 1. Supply the session cookie on private standard input
 # 2. Ensure model_ids.txt has clean line endings (Unix format)
-# 3. Run: bash download_metadata.sh
+# 3. Run the script with stdin redirected from a private cookie file
 
 # Colors for output
 RED='\033[0;31m'
@@ -30,13 +30,12 @@ emit_progress_event() {
     printf 'MMF_PROGRESS %s\n' "$1"
 }
 
-# UPDATE THIS: Get your cookie from browser developer tools (F12 -> Network -> Copy Cookie header)
-COOKIE="${MMF_COOKIE:-REPLACE_WITH_YOUR_ACTUAL_COOKIE_STRING}"
 METADATA_DELAY_SEC="${MMF_METADATA_DELAY_SEC:-6}"
 METADATA_MIN_FREE_MB="${MMF_METADATA_MIN_FREE_MB:-512}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/mmf-http.sh" || exit 90
+read_mmf_cookie || exit 90
 MODEL_IDS_FILE="${MMF_MODEL_IDS_PATH:-${SCRIPT_DIR}/model_ids.txt}"
 DOWNLOAD_ROOT="${MMF_DOWNLOAD_ROOT:-${SCRIPT_DIR}/downloads}"
 

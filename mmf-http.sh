@@ -1,3 +1,20 @@
+# Read one cookie from private stdin, then detach stdin from the workflow.
+read_mmf_cookie() {
+    unset COOKIE MMF_COOKIE MMF_MEDUSA_JWT MMF_PUBLISHABLE_KEY
+    if [[ -t 0 ]]; then
+        printf '%s\n' '[MMF] Download incomplete: supply the cookie over private stdin.' >&2
+        return 90
+    fi
+
+    IFS= read -r COOKIE || [[ -n "$COOKIE" ]]
+    exec </dev/null
+    export -n COOKIE
+    if [[ -z "$COOKIE" || "$COOKIE" =~ [[:cntrl:]] ]]; then
+        printf '%s\n' '[MMF] Download incomplete: missing or invalid cookie input.' >&2
+        return 90
+    fi
+}
+
 # The desktop supplies its runtime. Standalone workflows use Node.js.
 mmf_http_download() {
     local purpose="$1" url="$2" output="$3" accept="$4"
