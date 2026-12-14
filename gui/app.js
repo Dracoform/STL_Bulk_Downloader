@@ -1893,7 +1893,7 @@ function updateSessionStatusBadge(result) {
         const captured = result.sessionCapturedAt
             ? ` (saved ${new Date(result.sessionCapturedAt).toLocaleString()})`
             : "";
-        elements.sessionStatus.textContent = `Session: valid${captured}`;
+        elements.sessionStatus.textContent = `Shop account verified${captured} · download cookie unchecked`;
         return;
     }
 
@@ -1917,6 +1917,10 @@ async function checkMmfSessionFromUi(silent = false) {
 
     try {
         const result = await mmfDesktopApi.validateMmfSession();
+        if (result?.credentialStatus && result.credentialStatus.revision >= (managedSession.revision ?? 0)) {
+            applyCredentialStatus(result.credentialStatus);
+        }
+        if (result?.reason === "stale") return null;
         updateSessionStatusBadge(result);
 
         if (!silent) {
@@ -2726,12 +2730,17 @@ async function autoLoadOwnModelIds(options = {}) {
     }
 
     try {
+        const revision = managedSession.revision;
         const response = await mmfDesktopApi.resolveOwnModelIds({
-            sessionRevision: managedSession.revision,
+            sessionRevision: revision,
             catalogLoadMode,
             creatorIdFilter
         });
 
+        if (response?.credentialStatus && response.credentialStatus.revision >= (managedSession.revision ?? 0)) {
+            applyCredentialStatus(response.credentialStatus);
+        }
+        if (response?.ok && managedSession.revision !== revision) return;
         if (!response || !response.ok) {
             setStatus(response && response.message ? response.message : "Failed to auto-load your IDs.", "bad");
             return;
@@ -3458,7 +3467,8 @@ function beginBatchPipeline(plan) {
         ids: sanitizeNumericIdList(plan.ids),
         batchMode: plan.batchMode,
         startedAt: new Date().toISOString(),
-        downloadRoot: getActiveDownloadsPath()
+        downloadRoot: getActiveDownloadsPath(),
+        sessionRevision: managedSession.revision
     };
 
     batchProgressState.inProgress = true;
@@ -3474,6 +3484,7 @@ function beginBatchPipeline(plan) {
 }
 
 function finalizeBatchPipelineSuccess() {
+    if (!activeBatchPlan || activeBatchPlan.sessionRevision !== managedSession.revision) return;
     const completed = new Set(sanitizeNumericIdList(batchProgressState.completedIds));
     const completedNow = activeBatchPlan ? sanitizeNumericIdList(activeBatchPlan.ids) : [];
     completedNow.forEach((id) => completed.add(id));
@@ -3496,7 +3507,7 @@ function finalizeBatchPipelineSuccess() {
     if (mmfDesktopApi && mmfDesktopApi.recordDownloadedIds && completedNow.length > 0) {
         const ledgerRoot = getActiveDownloadsPath();
         if (ledgerRoot) {
-            Promise.resolve(mmfDesktopApi.recordDownloadedIds({ basePath: ledgerRoot, ids: completedNow }))
+            Promise.resolve(mmfDesktopApi.recordDownloadedIds({ basePath: ledgerRoot, ids: completedNow, sessionRevision: activeBatchPlan.sessionRevision }))
                 .then((res) => {
                     if (res && res.ok) {
                         appendRunLog(`[resume] Recorded ${completedNow.length} model(s); ${res.total} known downloaded for this creator.`);
@@ -3742,8 +3753,9 @@ async function markAlreadyDownloadedFromDisk(options = {}) {
     }
 
     let result = null;
+    const revision = managedSession.revision;
     try {
-        result = await mmfDesktopApi.scanDownloadedIds({ basePath: base });
+        result = await mmfDesktopApi.scanDownloadedIds({ basePath: base, sessionRevision: revision });
     } catch (err) {
         appendRunLog(`[resume] Could not check what is already downloaded: ${String(err && err.message ? err.message : err)}`, "stderr");
         return null;
@@ -3751,6 +3763,9 @@ async function markAlreadyDownloadedFromDisk(options = {}) {
     if (!result || !result.ok) {
         return null;
     }
+
+    if (revision !== managedSession.revision) return null;
+    if (result.ledgerError) appendRunLog("[resume] Download history could not be read.", "stderr");
 
     const loaded = new Set(getOrderedValidModelIds());
     const onDisk = sanitizeNumericIdList(result.ids).filter((id) => loaded.has(id));
@@ -4273,17 +4288,20 @@ if (elements.clearSessionBtn) {
             }
             refreshDashboard();
 
+            const legacyMessage = result.stores?.legacy && result.stores.legacy !== "none"
+                ? " Ignored legacy settings remain on disk." : "";
             if (!result.ok) {
                 const pending = [
-                    result.stores?.protected === false && "protected session",
+                    result.stores?.protected === false && (result.credentialStatus?.remembered === "unreadable"
+                        ? "unreadable protected storage" : "protected session"),
                     result.stores?.browser && (!result.stores.browser.cache || !result.stores.browser.storage) && "browser session",
                     result.stores?.legacyBrowser && (!result.stores.legacyBrowser.cache || !result.stores.legacyBrowser.storage) && "legacy browser session"
                 ].filter(Boolean);
-                setStatus(result.message || `Session clearing was incomplete${pending.length ? ` (${pending.join(", ")})` : ""}. Try again.`, "warn");
+                setStatus((result.message || `Session clearing was incomplete${pending.length ? ` (${pending.join(", ")})` : ""}. Try again.`) + legacyMessage, "warn");
                 return;
             }
 
-            setStatus("The active and remembered session and local browser data were cleared.", "neutral");
+            setStatus("The active and remembered session and local browser data were cleared." + legacyMessage, "neutral");
         } catch (_error) {
             setStatus("Session clearing could not be verified.", "warn");
         }

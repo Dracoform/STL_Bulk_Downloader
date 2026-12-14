@@ -31,7 +31,7 @@ function assertCredentialShape(record) {
 
 const SESSION_PREFERENCE_KEYS = [
     "modelIdsText", "modelIdCatalog", "batchProgress", "manualRetryIdsText",
-    "mmfUsername", "mmfAccountId", "sessionCapturedAt"
+    "mmfUsername", "mmfAccountId", "mmfIdentityConflict", "sessionCapturedAt"
 ];
 
 function credentialScope(credentials) {

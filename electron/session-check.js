@@ -11,7 +11,7 @@ function classifyAccountCheck(response, expectedAccount) {
     }
     if (status === 401) {
         const challenge = response.headers?.["www-authenticate"];
-        if (typeof challenge === "string" && /^Bearer\b/i.test(challenge) && /\berror="invalid_token"/i.test(challenge)) {
+        if (typeof challenge === "string" && /^Bearer\b/i.test(challenge) && /(?:^Bearer[ 	]+|,[ 	]*)error[ 	]*=[ 	]*"invalid_token"(?=[ 	]*(?:,|$))/i.test(challenge)) {
             return sessionResult("token-expired", "The account token was explicitly rejected. Capture a fresh session.", { expired: true });
         }
         return sessionResult("authorization-required", "The account check requires authorization. Capture a fresh session.");
@@ -22,7 +22,7 @@ function classifyAccountCheck(response, expectedAccount) {
     if (status === 429 || status === 503 && response.headers?.["retry-after"]) {
         return sessionResult("deferred", "The service asked this application to wait.");
     }
-    if (status === 200) {
+    if (status === 200 && !response.truncated) {
         const { mmfId } = extractMmfCustomerProfile(response.json);
         if (!/^\d+$/.test(mmfId)) {
             return sessionResult("unknown", "The service did not return a verifiable account identity.");
@@ -30,7 +30,7 @@ function classifyAccountCheck(response, expectedAccount) {
         if (expectedAccount && expectedAccount !== mmfId) {
             return sessionResult("account-mismatch", "The verified account changed. Capture a fresh session.");
         }
-        return sessionResult("verified-account", "Account check succeeded.", { valid: true });
+        return sessionResult("verified-account", "Shop account verified. The download cookie is unchecked.", { valid: true, cookieVerified: false });
     }
     return sessionResult("unknown", "The account response could not be verified.");
 }

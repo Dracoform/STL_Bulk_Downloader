@@ -8,6 +8,7 @@ const https = require("https");
 const { classifyAccountCheck, sessionResult } = require("./session-check");
 const { createWorkflowLogFilter } = require("./workflow-diagnostics");
 const { createFolderGrants } = require("./folder-grants");
+const { createDownloadHistory } = require("./download-history");
 const { publicLookup } = require("./mmf-public-network");
 const { buildWorkflowEnvironment, writeWorkflowCredential } = require("./workflow-environment");
 const { spawn, spawnSync } = require("child_process");
@@ -17,7 +18,8 @@ const {
     captureMmfSession,
     clearMmfBrowserSession
 } = require("./mmf-auth");
-const { resolveOwnCatalog } = require("./mmf-catalog");
+const { createSessionWork, waitForSessionDelay } = require("./session-work");
+const { resolveOwnCatalog, extractMmfCustomerProfile } = require("./mmf-catalog");
 const { CUSTOMER_PROFILE_URL, requestMmfJson, scopedCookieHeader } = require("./mmf-request-policy");
 
 const isWindows = process.platform === "win32";
@@ -29,7 +31,10 @@ let activeRun = null;
 let runCounter = 0;
 let sessionRevision = 0;
 let logoutInProgress = false;
+let identityConflict = false;
+const sessionWork = createSessionWork();
 const folderGrants = createFolderGrants();
+const downloadHistory = createDownloadHistory(folderGrants);
 const MODEL_JSON_MAX_BYTES = 16 * 1024 * 1024;
 
 function configureStoragePaths() {
@@ -76,6 +81,7 @@ const DEFAULT_SETTINGS = {
     modelIdCatalog: [],
     mmfUsername: "",
     mmfAccountId: "",
+    mmfIdentityConflict: false,
     sessionCapturedAt: "",
     downloadRoot: "",
     downloadRootHistory: [],
@@ -160,6 +166,7 @@ function sanitizeSettings(raw) {
         mmfUsername: typeof source.mmfUsername === "string" ? source.mmfUsername.trim() : DEFAULT_SETTINGS.mmfUsername,
         mmfAccountId: typeof source.mmfAccountId === "string" && /^\d+$/.test(source.mmfAccountId)
             ? source.mmfAccountId : "",
+        mmfIdentityConflict: source.mmfIdentityConflict === true,
         sessionCapturedAt: typeof source.sessionCapturedAt === "string"
             ? source.sessionCapturedAt.trim()
             : DEFAULT_SETTINGS.sessionCapturedAt,
@@ -387,35 +394,63 @@ function loadSettingsFromDisk() {
     return { ...loadPreferencesFromDisk(), ...desktopCredentials.getSession() };
 }
 
-function saveSettingsToDisk(partialSettings) {
+function saveSettingsToDisk(partialSettings, credentials = desktopCredentials.getSession()) {
+    const scope = credentialScope(credentials);
+    const raw = desktopCredentials.getPreferences();
     const merged = withoutSecrets(sanitizeSettings({
-        ...loadPreferencesFromDisk(),
+        ...scopePreferences(raw, DEFAULT_SETTINGS, scope),
         ...(partialSettings && typeof partialSettings === "object" ? partialSettings : {})
     }));
-    desktopCredentials.savePreferences({ ...merged, catalogScope: credentialScope(desktopCredentials.getSession()) });
+    desktopCredentials.savePreferences({ ...merged, catalogScope: scope });
     return merged;
 }
 
+function hasIdentityConflict() {
+    return identityConflict || loadPreferencesFromDisk().mmfIdentityConflict;
+}
+
 function currentCredentialStatus() {
-    return { ...desktopCredentials.status(), revision: sessionRevision };
+    return { ...desktopCredentials.status(), revision: sessionRevision, identityConflict: hasIdentityConflict() };
+}
+
+function invalidateSessionWork() {
+    sessionRevision++;
+    return sessionWork.invalidate();
 }
 
 function replaceDesktopSession(credentials, capturedAt) {
     const previousScope = credentialScope(desktopCredentials.getSession());
+    if (credentialScope(credentials) === previousScope && hasIdentityConflict()) {
+        return { ok: false, code: "account-mismatch", credentialStatus: currentCredentialStatus() };
+    }
+    saveSettingsToDisk({ sessionCapturedAt: capturedAt || new Date().toISOString() }, credentials);
     desktopCredentials.setSession(credentials);
-    if (credentialScope(credentials) !== previousScope) sessionRevision++;
-    saveSettingsToDisk({ sessionCapturedAt: capturedAt || new Date().toISOString() });
-    return currentCredentialStatus();
+    identityConflict = false;
+    invalidateSessionWork();
+    return { ok: true, credentialStatus: currentCredentialStatus() };
 }
 
 function staleSession(revision) {
     return logoutInProgress || revision !== sessionRevision;
 }
 
-function sleep(ms) {
-    return new Promise((resolve) => {
-        setTimeout(resolve, ms);
-    });
+function bindShopProfile(profile) {
+    const expected = loadPreferencesFromDisk().mmfAccountId;
+    if (expected && expected !== profile.mmfId) {
+        identityConflict = true;
+        invalidateSessionWork();
+        if (activeRun) stopActiveRun();
+        try {
+            saveSettingsToDisk({ mmfIdentityConflict: true });
+        } catch (_error) {
+            // The session remains blocked in this process if the disk is unavailable.
+        }
+        return false;
+    }
+    if (!expected) {
+        saveSettingsToDisk({ mmfAccountId: profile.mmfId, mmfUsername: profile.username });
+    }
+    return true;
 }
 
 function getRateLimitEnv() {
@@ -426,8 +461,10 @@ function getRateLimitEnv() {
     };
 }
 
-async function validateStoredMmfSession() {
+async function validateStoredMmfSession(signal) {
     const revision = sessionRevision;
+    if (logoutInProgress) return sessionResult("stale", "Local session clearing is in progress.");
+    if (hasIdentityConflict()) return sessionResult("account-mismatch", "The verified account changed. Capture a fresh session.");
     const saved = loadSettingsFromDisk();
     const cookie = scopedCookieHeader(saved.cookie);
     const medusaJwt = normalizeMedusaJwt(saved.medusaJwt);
@@ -441,7 +478,7 @@ async function validateStoredMmfSession() {
     }
 
     try {
-        const response = await requestMmfJson(requestJson, "customer-profile", CUSTOMER_PROFILE_URL, {
+        const response = await requestMmfJson((url, options) => requestJson(url, options, signal), "customer-profile", CUSTOMER_PROFILE_URL, {
             headers: {
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:142.0) Gecko/20100101 Firefox/142.0",
                 Accept: "application/json",
@@ -453,9 +490,14 @@ async function validateStoredMmfSession() {
         if (staleSession(revision)) {
             return sessionResult("stale", "The session changed during verification.");
         }
-        return { ...classifyAccountCheck(response, saved.mmfAccountId), sessionCapturedAt: saved.sessionCapturedAt };
+        const result = classifyAccountCheck(response);
+        if (result.valid && !bindShopProfile(extractMmfCustomerProfile(response.json))) {
+            return sessionResult("account-mismatch", "The verified account changed. Capture a fresh session.");
+        }
+        return { ...result, sessionCapturedAt: saved.sessionCapturedAt };
     } catch (_error) {
-        return sessionResult("unknown", "The account check could not be completed.");
+        return staleSession(revision) ? sessionResult("stale", "The session changed during verification.")
+            : sessionResult("unknown", "The account check could not be completed.");
     }
 }
 
@@ -1314,165 +1356,6 @@ function getNextBatchFolder(rawPayload) {
 // otherwise erase the record and re-download everything next time the creator
 // adds models. So a small ledger is kept beside the creator folders, outside
 // any of them, and the two sources are merged.
-function downloadLedgerPath(basePath) {
-    const cleaned = basePath.replace(/[\\/]+$/, "");
-    const parent = path.dirname(cleaned);
-    const stem = path.basename(cleaned).replace(/_\d+$/, "");
-    if (!stem) {
-        return null;
-    }
-    return { dir: path.join(parent, "_downloaded"), file: path.join(parent, "_downloaded", `${stem}.json`), stem };
-}
-
-function readDownloadLedger(basePath) {
-    const loc = downloadLedgerPath(basePath);
-    if (!loc) {
-        return [];
-    }
-    try {
-        if (!folderGrants.allow(loc.file, { kind: "file" })) {
-            return [];
-        }
-        const parsed = JSON.parse(folderGrants.readText(loc.file, MODEL_JSON_MAX_BYTES));
-        const ids = Array.isArray(parsed) ? parsed : parsed.ids;
-        return Array.isArray(ids)
-            ? ids.map((n) => parseInt(n, 10)).filter((n) => Number.isFinite(n))
-            : [];
-    } catch (err) {
-        return [];
-    }
-}
-
-function recordDownloadedIds(rawPayload) {
-    const payload = rawPayload && typeof rawPayload === "object" ? rawPayload : {};
-    const base = typeof payload.basePath === "string" ? payload.basePath.trim() : "";
-    const incoming = Array.isArray(payload.ids)
-        ? payload.ids.map((n) => parseInt(n, 10)).filter((n) => Number.isFinite(n))
-        : [];
-
-    if (!base) {
-        return { ok: false, message: "No folder given." };
-    }
-    const loc = downloadLedgerPath(base);
-    if (!loc) {
-        return { ok: false, message: `Could not work out a creator name from ${base}` };
-    }
-
-    if (!folderGrants.allow(base, { missing: true }) || !folderGrants.allow(loc.file, { kind: "file", missing: true })) {
-        return { ok: false, message: "Authorize the parent workspace folder before recording download history." };
-    }
-
-    const merged = new Set(readDownloadLedger(base));
-    const before = merged.size;
-    incoming.forEach((id) => merged.add(id));
-    const ids = [...merged].sort((a, b) => a - b);
-
-    try {
-        fs.mkdirSync(loc.dir, { recursive: true, mode: 0o700 });
-        writePrivateRecord(folderGrants.requirePath(loc.file, { kind: "file", missing: true }).path, {
-            creator: loc.stem,
-            updated: new Date().toISOString(),
-            note: "Model IDs previously downloaded.",
-            ids
-        });
-    } catch (err) {
-        return { ok: false, message: `Could not write ${loc.file}: ${String(err && err.message ? err.message : err)}` };
-    }
-
-    return { ok: true, file: loc.file, total: ids.length, added: ids.length - before };
-}
-
-function scanDownloadedModelIds(rawPayload) {
-    const payload = rawPayload && typeof rawPayload === "object" ? rawPayload : {};
-    const raw = typeof payload.basePath === "string" ? payload.basePath.trim() : "";
-
-    if (!raw) {
-        return { ok: false, message: "No folder given." };
-    }
-
-    const cleaned = raw.replace(/[\\/]+$/, "");
-    const parent = path.dirname(cleaned);
-    const stem = path.basename(cleaned).replace(/_\d+$/, "");
-    if (!stem) {
-        return { ok: false, message: `Could not work out a creator name from ${raw}` };
-    }
-
-    if (!folderGrants.allow(cleaned, { missing: true })) {
-        return { ok: false, message: "Select an authorized folder before scanning downloads." };
-    }
-    const roots = folderGrants.allow(cleaned) ? [cleaned] : [];
-    try {
-        if (folderGrants.allow(parent)) {
-            const siblingPattern = new RegExp(
-                "^" + stem.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(_\\d+)?$"
-            );
-            for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
-                if (entry.isDirectory() && siblingPattern.test(entry.name)) {
-                    const sibling = path.join(parent, entry.name);
-                    if (sibling !== cleaned && folderGrants.allow(sibling)) roots.push(sibling);
-                }
-            }
-        }
-    } catch (err) {
-        return { ok: false, message: `Could not read ${parent}: ${String(err && err.message ? err.message : err)}` };
-    }
-
-    const ids = new Set();
-    let incomplete = 0;
-
-    for (const root of roots) {
-        const stl = path.join(root, "stl_files");
-        let entries = [];
-        try {
-            if (!folderGrants.allow(stl)) {
-                continue;
-            }
-            entries = fs.readdirSync(stl, { withFileTypes: true });
-        } catch (err) {
-            continue;
-        }
-
-        for (const entry of entries) {
-            if (!entry.isDirectory() || !folderGrants.allow(path.join(stl, entry.name))) {
-                continue;
-            }
-            const m = /^(\d+)_/.exec(entry.name);
-            if (!m) {
-                continue;
-            }
-            let hasArchive = false;
-            try {
-                hasArchive = fs
-                    .readdirSync(path.join(stl, entry.name))
-                    .some((f) => f.toLowerCase().endsWith(".zip"));
-            } catch (err) {
-                hasArchive = false;
-            }
-            if (hasArchive) {
-                ids.add(parseInt(m[1], 10));
-            } else {
-                incomplete += 1;
-            }
-        }
-    }
-
-    // The ledger covers everything already uploaded and deleted; the folders
-    // cover anything downloaded before the ledger existed, or restored by hand.
-    const onDisk = [...ids].sort((a, b) => a - b);
-    const fromLedger = readDownloadLedger(cleaned);
-    fromLedger.forEach((id) => ids.add(id));
-
-    return {
-        ok: true,
-        stem,
-        folders: roots.map((r) => path.basename(r)).sort(),
-        ids: [...ids].sort((a, b) => a - b),
-        onDiskCount: onDisk.length,
-        ledgerCount: fromLedger.length,
-        incomplete
-    };
-}
-
 async function openPathInShell(payload) {
     const target = folderGrants.allow(cleanInputPath(payload?.path));
     if (!target) {
@@ -1816,64 +1699,63 @@ function parseBoolean(value, fallback = false) {
     return fallback;
 }
 
-function requestJson(url, options = {}) {
-    const headers = options.headers && typeof options.headers === "object"
-        ? options.headers
-        : {};
-    const method = typeof options.method === "string" ? options.method : "GET";
-    const timeoutMs = Number.isInteger(options.timeoutMs) ? options.timeoutMs : 25000;
-    const maxResponseBytes = Number.isInteger(options.maxResponseBytes) && options.maxResponseBytes > 0
-        ? options.maxResponseBytes
-        : 2_000_000;
+function requestJson(url, options, signal) {
+    signal.throwIfAborted();
+    const { headers, method, timeoutMs = 25000, maxResponseBytes = 2_000_000 } = options;
 
     return new Promise((resolve, reject) => {
-        const req = https.request(url, { method, headers, lookup: publicLookup, agent: false }, (res) => {
-            let raw = "";
+        let response;
+        const finish = (error, value) => {
+            signal.removeEventListener("abort", cancel);
+            if (error) reject(error);
+            else resolve(value);
+        };
+        const cancel = () => {
+            response?.destroy();
+            req.destroy?.();
+            finish(signal.reason);
+        };
+
+        const req = https.request(url, {
+            method, headers, lookup: publicLookup, agent: false, rejectUnauthorized: true
+        }, (res) => {
+            response = res;
+            const chunks = [];
+            let received = 0;
             let truncated = false;
-
-            res.setEncoding("utf8");
             res.on("data", (chunk) => {
-                raw += chunk;
-                if (raw.length > maxResponseBytes) {
-                    truncated = true;
-                    raw = raw.slice(0, maxResponseBytes);
-                }
+                if (truncated) return;
+                const bytes = Buffer.from(chunk);
+                received += bytes.length;
+                truncated = received > maxResponseBytes;
+                if (!truncated) chunks.push(bytes);
             });
-
+            res.on("error", finish);
             res.on("end", () => {
-                let parsed = null;
+                const text = truncated ? "" : Buffer.concat(chunks).toString("utf8");
+                let json = null;
                 try {
-                    parsed = JSON.parse(raw);
+                    json = JSON.parse(text);
                 } catch (_error) {
-                    parsed = null;
+                    // The caller handles malformed or truncated JSON.
                 }
-
-                resolve({
-                    statusCode: res.statusCode || 0,
-                    headers: res.headers || {},
-                    text: raw,
-                    json: parsed,
-                    truncated
-                });
+                finish(null, { statusCode: res.statusCode || 0, headers: res.headers || {}, text, json, truncated });
             });
         });
 
+        signal.addEventListener("abort", cancel, { once: true });
         req.setTimeout(timeoutMs, () => {
-            req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
+            req.destroy(new Error("MMF request timed out."));
         });
-
-        req.on("error", (error) => {
-            reject(error);
-        });
-
+        req.on("error", finish);
         req.end();
     });
 }
 
-async function resolveOwnModelIds(rawConfig) {
+async function resolveOwnModelIds(rawConfig, signal) {
     const config = rawConfig && typeof rawConfig === "object" ? rawConfig : {};
     const revision = config.sessionRevision;
-    if (staleSession(revision)) {
+    if (staleSession(revision) || hasIdentityConflict()) {
         return { ok: false, message: "The active session changed. Retry from the current account." };
     }
     const saved = loadSettingsFromDisk();
@@ -1916,13 +1798,16 @@ async function resolveOwnModelIds(rawConfig) {
 
     try {
         const result = await resolveOwnCatalog({
-            requestJson,
-            sleep,
+            requestJson: (url, options) => requestJson(url, options, signal),
+            sleep: (ms) => waitForSessionDelay(signal, ms, setTimeout, clearTimeout),
+            bindProfile: (profile) => {
+                signal.throwIfAborted();
+                return bindShopProfile(profile);
+            },
             cookie,
             medusaJwt,
             medusaPublishableKey,
             catalogLoadMode,
-            expectedMmfId: saved.mmfAccountId,
             creatorIdFilter,
             rateLimits: RATE_LIMITS,
             onProgress: (payload) => {
@@ -2513,11 +2398,17 @@ handleDesktopIpc("desktop:next-batch-folder", async (_event, payload) => {
 });
 
 handleDesktopIpc("desktop:scan-downloaded-ids", async (_event, payload) => {
-    return scanDownloadedModelIds(payload);
+    if (logoutInProgress || (payload?.sessionRevision !== undefined && staleSession(payload.sessionRevision))) {
+        return { ok: false, code: "stale-session" };
+    }
+    return downloadHistory.scanDownloadedModelIds(payload, credentialScope(desktopCredentials.getSession()));
 });
 
 handleDesktopIpc("desktop:record-downloaded-ids", async (_event, payload) => {
-    return recordDownloadedIds(payload);
+    if (logoutInProgress || hasIdentityConflict() || (payload?.sessionRevision !== undefined && staleSession(payload.sessionRevision))) {
+        return { ok: false, code: "stale-session" };
+    }
+    return downloadHistory.recordDownloadedIds(payload, credentialScope(desktopCredentials.getSession()));
 });
 
 handleDesktopIpc("desktop:pick-directory", async (_event, payload) => {
@@ -2548,7 +2439,7 @@ handleDesktopIpc("desktop:save-settings", async (_event, payload) => {
     if (staleSession(payload?.sessionRevision)) {
         return { ok: false, code: "stale-session" };
     }
-    const { mmfAccountId, mmfUsername, sessionCapturedAt, ...preferences } = payload;
+    const { mmfAccountId, mmfUsername, mmfIdentityConflict, sessionCapturedAt, ...preferences } = payload;
     return saveSettingsToDisk(preferences);
 });
 
@@ -2562,7 +2453,7 @@ handleDesktopIpc("desktop:import-session", async (_event, payload) => {
     if (!cookie || [medusaJwt, medusaPublishableKey].some((value) => /[\x00-\x20\x7f]/.test(value))) {
         return { ok: false, code: "invalid-credentials" };
     }
-    return { ok: true, credentialStatus: replaceDesktopSession({ cookie, medusaJwt, medusaPublishableKey }) };
+    return replaceDesktopSession({ cookie, medusaJwt, medusaPublishableKey });
 });
 
 handleDesktopIpc("desktop:change-credential-storage", async (_event, action) => {
@@ -2604,13 +2495,15 @@ handleDesktopIpc("desktop:change-credential-storage", async (_event, action) => 
     }
     const result = choice.apply(response === 1);
     if (result.ok && action === "migrate") {
-        sessionRevision++;
+        identityConflict = false;
+        invalidateSessionWork();
     }
     return { ...result, credentialStatus: currentCredentialStatus() };
 });
 
 handleDesktopIpc("desktop:resolve-own-model-ids", async (_event, payload) => {
-    return resolveOwnModelIds(payload);
+    const result = await sessionWork.run((signal) => resolveOwnModelIds(payload, signal));
+    return { ...result, credentialStatus: currentCredentialStatus() };
 });
 
 handleDesktopIpc("desktop:show-confirm-dialog", async (_event, payload) => {
@@ -2661,14 +2554,17 @@ handleDesktopIpc("desktop:clear-mmf-browser-session", async () => {
             credentialStatus: currentCredentialStatus() };
     }
     logoutInProgress = true;
-    sessionRevision++;
+    const cancelled = invalidateSessionWork();
     try {
         const local = desktopCredentials.clearSession();
-        const browser = await clearMmfBrowserSession();
+        const [browser] = await Promise.all([clearMmfBrowserSession(), cancelled]);
+        identityConflict = false;
+        const credentialStatus = currentCredentialStatus();
         return {
             ok: browser.ok && local.ok,
-            stores: { memory: true, protected: local.ok, browser: browser.browser, legacyBrowser: browser.legacyBrowser },
-            credentialStatus: currentCredentialStatus()
+            stores: { memory: true, protected: local.ok, browser: browser.browser, legacyBrowser: browser.legacyBrowser,
+                legacy: credentialStatus.legacy },
+            credentialStatus
         };
     } catch (_error) {
         return { ok: false, message: "Some local session stores could not be cleared.",
@@ -2688,9 +2584,7 @@ handleDesktopIpc("desktop:capture-mmf-session", async () => {
         return { ok: false, message: "The active session changed during capture." };
     }
     if (captured?.ok) {
-        return { ok: true, credentialStatus: replaceDesktopSession(captured, captured.capturedAt),
-            hasMedusaJwt: captured.hasMedusaJwt,
-            hasPublishableKey: captured.hasPublishableKey };
+        return replaceDesktopSession(captured, captured.capturedAt);
     }
     return {
         ok: false,
@@ -2700,7 +2594,8 @@ handleDesktopIpc("desktop:capture-mmf-session", async () => {
 });
 
 handleDesktopIpc("desktop:validate-mmf-session", async () => {
-    return validateStoredMmfSession();
+    const result = await sessionWork.run(validateStoredMmfSession);
+    return { ...result, credentialStatus: currentCredentialStatus() };
 });
 
 handleDesktopIpc("desktop:close-mmf-login", async () => {
@@ -2711,7 +2606,7 @@ handleDesktopIpc("desktop:close-mmf-login", async () => {
 handleDesktopIpc("desktop:start-workflow-step", async (_event, payload) => {
     const stepKey = payload && typeof payload.stepKey === "string" ? payload.stepKey : "";
     const revision = payload?.config?.sessionRevision;
-    if (staleSession(revision)) {
+    if (staleSession(revision) || hasIdentityConflict()) {
         return { accepted: false, message: "The active session changed. Retry from the current account." };
     }
     const permissionCheck = await ensureWorkflowPermissions(stepKey, payload ? payload.config : null);
@@ -2723,7 +2618,7 @@ handleDesktopIpc("desktop:start-workflow-step", async (_event, payload) => {
         };
     }
 
-    if (staleSession(revision)) {
+    if (staleSession(revision) || hasIdentityConflict()) {
         return { accepted: false, message: "The active session changed. Retry from the current account." };
     }
     const plan = buildStepPlan(stepKey, payload ? payload.config : null);

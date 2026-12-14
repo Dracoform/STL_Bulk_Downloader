@@ -600,6 +600,7 @@ async function resolveOwnCatalog({
     catalogLoadMode,
     creatorIdFilter,
     expectedMmfId,
+    bindProfile,
     rateLimits,
     onProgress
 }) {
@@ -630,7 +631,7 @@ async function resolveOwnCatalog({
         }
     });
 
-    if (meResponse.statusCode !== 200 || !meResponse.json || typeof meResponse.json !== "object") {
+    if (meResponse.statusCode !== 200 || meResponse.truncated || !meResponse.json || typeof meResponse.json !== "object") {
         return {
             ok: false,
             message: `/store/customers/me returned HTTP ${meResponse.statusCode}.`
@@ -638,14 +639,14 @@ async function resolveOwnCatalog({
     }
 
     const profile = extractMmfCustomerProfile(meResponse.json);
-    if (!profile.mmfId) {
+    if (!/^\d+$/.test(profile.mmfId)) {
         return {
             ok: false,
             message: "Could not read customer.metadata.mmf_id from /store/customers/me response."
         };
     }
 
-    if (expectedMmfId && profile.mmfId !== expectedMmfId) {
+    if ((expectedMmfId && profile.mmfId !== expectedMmfId) || bindProfile?.(profile) === false) {
         return { ok: false, message: "The verified account changed. Capture a fresh session before continuing." };
     }
 

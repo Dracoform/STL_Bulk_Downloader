@@ -10,15 +10,14 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 
-// the real function, lifted out of main.js so this tests what ships
-const src = fs.readFileSync(path.join(__dirname, "..", "electron", "main.js"), "utf8");
-const start = src.indexOf("function downloadLedgerPath");
-const body = src.slice(start, src.indexOf("function getAllowedOpenPathRoots"));
-const api = new Function("fs", "path", body + "; return { scanDownloadedModelIds, recordDownloadedIds };")(fs, path);
-const { scanDownloadedModelIds, recordDownloadedIds } = api;
+const { createDownloadHistory } = require("../electron/download-history");
+const { createFolderGrants } = require("../electron/folder-grants");
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), "dlscan-"));
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "dlscan-")));
 process.on("exit", () => fs.rmSync(root, { recursive: true, force: true }));
+const grants = createFolderGrants();
+grants.grant(root);
+const { scanDownloadedModelIds, recordDownloadedIds } = createDownloadHistory(grants);
 
 function model(folder, id, name, withArchive) {
     const dir = path.join(root, folder, "stl_files", `${id}_${name}`);

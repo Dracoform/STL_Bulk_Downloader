@@ -372,7 +372,7 @@ async function captureMmfSession() {
 
     const storage = await readStableBrowserSession(cookie, generation);
     if (!storage || generation !== authGeneration) {
-        return { ok: false, message: "The browser session changed during capture." };
+        return { ok: false, medusaJwt: "", message: "The browser session changed during capture." };
     }
 
     return {
