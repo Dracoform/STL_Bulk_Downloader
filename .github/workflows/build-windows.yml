@@ -1,0 +1,83 @@
+name: Build Windows Artifacts
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run unit regression tests
+        shell: bash
+        run: |
+          set -e
+          for t in _tools/test_*.js; do
+            echo "::group::node $t"
+            node "$t"
+            echo "::endgroup::"
+          done
+          bash _tools/test_filename_sanitising.sh
+          bash _tools/test_preserve_declared_zips.sh
+          bash _tools/test_description_formatting.sh
+
+      - name: Build Windows installer (NSIS x64, unsigned)
+        run: npm run dist:win -- --publish never
+
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path dist -Filter *.exe -Recurse
+          if (-not $files) { throw "No installer produced in dist/" }
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash -Algorithm SHA256 $f.FullName).Hash
+            "$hash  $($f.Name)"
+          }
+          $lines | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Get-Content dist/SHA256SUMS.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: |
+            dist/*.exe
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish prerelease (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          NOTES="docs/RELEASE_NOTES_${TAG}.md"
+          if [ ! -f "$NOTES" ]; then
+            echo "Release notes file $NOTES missing" >&2
+            exit 1
+          fi
+          gh release create "$TAG" \
+            --title "Bulk Downloader ${TAG} (Windows development prerelease)" \
+            --notes-file "$NOTES" \
+            --prerelease \
+            dist/*.exe dist/SHA256SUMS.txt

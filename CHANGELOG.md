@@ -1,6 +1,9 @@
 # Changelog
 
-## [2.1.0] — 2026-12-14
+## [2.1.0-alpha.1] — 2026-12-14
+
+> **Prerelease.** Windows development build for manual testing; live
+> authentication and download flows have not yet been re-verified.
 
 A security and architecture release: the desktop app's session, credential and
 filesystem handling was reworked behind explicit boundaries, the Electron
