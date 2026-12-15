@@ -187,47 +187,53 @@ test("binary STL structure: valid binary, ASCII and truncated transfers are told
     assert.equal(validateStlStructure(write("thumb.jpg", Buffer.from("fake"))).reason, "not-stl");
 });
 
-test("creator-supplied ZIP downloads route through the canonical account route", () => {
+test("creator-supplied ZIP downloads keep their original route; raw files use the canonical route", () => {
     // Creator-supplied ZIPs are original downloadable assets. Their metadata
-    // download URLs can point at hosts the destination policy cannot approve;
-    // the canonical per-file account route is the correct, cookie-scoped
-    // transfer route for every declared file, ZIP or not.
+    // download URLs can be relative or point at other MMF asset hosts; the
+    // canonical per-file query route serves raw STL/LYS payloads but returns
+    // an HTML page for ZIPs (verified live), so ZIPs keep their original
+    // (absolute) route while STL/LYS files are rewritten to the canonical one.
     const zipOnly = scrubMetadata({
         id: 221153,
         name: "Female Reaper Northern",
         files: { items: [{
             filename: "Northem_FemaleReaper.zip",
             size: 49283012,
-            download_url: "https://files.example-cdn.invalid/221153/Northem_FemaleReaper.zip?token=SECRET"
+            download_url: "/object-files/221153/Northem_FemaleReaper.zip"
         }] }
     }, { cookie: "PHPSESSID=fixture-php; cf_clearance=fixture-cf" }, { downloadRoutes: true });
     assert.equal(zipOnly.files.items[0].download_url,
-        "https://www.myminifactory.com/download/221153?downloadfile=Northem_FemaleReaper.zip");
+        "https://www.myminifactory.com/object-files/221153/Northem_FemaleReaper.zip");
 
-    // A model with several creator ZIPs rewrites every declared file.
+    // A model with several creator ZIPs keeps every original route,
+    // absolutized; raw files are rewritten to the canonical route.
     const multiZip = scrubMetadata({
         id: 278628,
         name: "Pinup Knight",
         files: { items: [
-            { filename: "PInupKnight.zip", size: 1, download_url: "https://unknown-host.example/file.zip?sig=x" },
-            { filename: "BasePavement.zip", size: 2, download_url: "https://another-host.example/base.zip?sig=y" },
-            { filename: "figure.stl", size: 3, download_url: "https://www.myminifactory.com/download/278628?downloadfile=figure.stl" }
+            { filename: "PInupKnight.zip", size: 1, download_url: "/object-files/278628/PInupKnight.zip" },
+            { filename: "BasePavement.zip", size: 2, download_url: "https://dl4.myminifactory.com/object-files/278628/BasePavement.zip" },
+            { filename: "figure.stl", size: 3, download_url: "https://dlcc.myminifactory.com/object-files/278628/figure.stl?exp=1&sig=SECRET" }
         ] } }
     , { cookie: "PHPSESSID=fixture-php; cf_clearance=fixture-cf" }, { downloadRoutes: true });
     assert.equal(multiZip.files.items[0].download_url,
-        "https://www.myminifactory.com/download/278628?downloadfile=PInupKnight.zip");
+        "https://www.myminifactory.com/object-files/278628/PInupKnight.zip");
     assert.equal(multiZip.files.items[1].download_url,
-        "https://www.myminifactory.com/download/278628?downloadfile=BasePavement.zip");
+        "https://dl4.myminifactory.com/object-files/278628/BasePavement.zip");
     assert.equal(multiZip.files.items[2].download_url,
         "https://www.myminifactory.com/download/278628?downloadfile=figure.stl");
 
-    // The rewritten routes classify as account transfers and carry no signed
-    // foreign parameters.
-    for (const item of multiZip.files.items) {
-        const route = classifyDownload("file", item.download_url);
-        assert.equal(route.label, "mmf-account");
-        assert.equal(route.cookie, true);
-    }
+    // ZIP routes resolve to first-party or MMF asset hosts and classify under
+    // the existing policy; the canonical STL route is an account transfer.
+    const zipRoute = classifyDownload("file", multiZip.files.items[0].download_url);
+    assert.equal(zipRoute.label, "mmf-account");
+    assert.equal(zipRoute.cookie, true);
+    const stlRoute = classifyDownload("file", multiZip.files.items[2].download_url);
+    assert.equal(stlRoute.label, "mmf-account");
+    assert.equal(stlRoute.cookie, true);
+    const cdnRoute = classifyDownload("file", multiZip.files.items[1].download_url);
+    assert.equal(cdnRoute.label, "mmf-asset-cdn");
+    assert.equal(cdnRoute.cookie, false);
 });
 
 test("unapproved and malformed redirects never reach the next request or leak the target", async () => {

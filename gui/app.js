@@ -3685,6 +3685,33 @@ function finalizeBatchPipelineFailure(message, status = "failed") {
         return;
     }
 
+    // Persist completed-model records even on early worker termination
+    // (crash, consecutive-failure abort): a repeat run must recognize and
+    // skip the models that already finished.
+    const failingPlan = activeBatchPlan;
+    const completedSoFar = new Set(sanitizeNumericIdList(batchProgressState.completedIds));
+    const completedNow = failingPlan && !failingPlan.originals
+        ? sanitizeNumericIdList(failingPlan.ids).filter((id) => completedSoFar.has(id))
+        : [];
+    activeBatchPlan = null;
+    if (completedNow.length > 0 && mmfDesktopApi && mmfDesktopApi.recordDownloadedIds) {
+        const ledgerRoot = getActiveDownloadsPath();
+        if (ledgerRoot) {
+            Promise.resolve(mmfDesktopApi.recordDownloadedIds({ basePath: ledgerRoot, ids: completedNow, sessionRevision: failingPlan.sessionRevision }))
+                .then((res) => {
+                    if (res && res.ok) {
+                        appendRunLog(`[resume] Recorded ${completedNow.length} completed model(s) before the failure; ${res.total} known downloaded for this creator.`);
+                    } else if (res && res.message) {
+                        appendRunLog(`[resume] Could not update the downloaded list: ${res.message}`, "stderr");
+                    }
+                })
+                .catch((err) => appendRunLog(`[resume] Could not update the downloaded list: ${String(err && err.message ? err.message : err)}`, "stderr"));
+        }
+    }
+    if (completedNow.length > 0) {
+        completedNow.forEach((id) => completedSoFar.add(id));
+        batchProgressState.completedIds = [...completedSoFar];
+    }
     batchProgressState.inProgress = false;
     batchProgressState.inProgressIds = [];
     batchProgressState.lastStatus = BATCH_STATUS_OPTIONS.includes(status) ? status : "failed";

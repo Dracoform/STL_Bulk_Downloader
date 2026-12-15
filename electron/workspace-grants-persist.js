@@ -11,7 +11,7 @@ const path = require("node:path");
 
 const MAX_PERSISTED_WORKSPACES = 5;
 
-function createWorkspaceGrantPersistence({ filePath, folderGrants }) {
+function createWorkspaceGrantPersistence({ filePath, folderGrants, onSkip }) {
     function readStore() {
         try {
             const raw = fs.readFileSync(filePath, "utf8");
@@ -62,6 +62,9 @@ function createWorkspaceGrantPersistence({ filePath, folderGrants }) {
         }
         const restored = [];
         const kept = [];
+        const skip = (entry, reason) => {
+            if (typeof onSkip === "function") onSkip(entry?.path || "(unknown)", reason);
+        };
         for (const entry of store.workspaces.slice(0, MAX_PERSISTED_WORKSPACES)) {
             if (!entry || typeof entry.path !== "string") {
                 continue;
@@ -75,21 +78,36 @@ function createWorkspaceGrantPersistence({ filePath, folderGrants }) {
                     ? physical.toLowerCase() === path.resolve(entry.path).toLowerCase()
                     : physical === path.resolve(entry.path);
                 if (!sameCanonical) {
+                    skip(entry, "canonical path changed");
                     continue;
                 }
                 const stat = fs.statSync(physical);
-                if (!stat.isDirectory()
-                    || String(stat.dev) !== String(entry.dev)
-                    || String(stat.ino) !== String(entry.ino)) {
+                if (!stat.isDirectory()) {
+                    skip(entry, "not a directory");
                     continue;
                 }
-                fs.accessSync(physical, fs.constants.W_OK);
-                folderGrants.inspectTree(physical, false);
+                if (String(stat.dev) !== String(entry.dev)
+                    || String(stat.ino) !== String(entry.ino)) {
+                    skip(entry, "folder identity changed (recreated or replaced)");
+                    continue;
+                }
+                try {
+                    fs.accessSync(physical, fs.constants.W_OK);
+                } catch (_error) {
+                    skip(entry, "not writable");
+                    continue;
+                }
+                try {
+                    folderGrants.inspectTree(physical, false);
+                } catch (error) {
+                    skip(entry, `tree safety check failed: ${String(error && error.message ? error.message : error)}`);
+                    continue;
+                }
                 folderGrants.grant(physical);
                 restored.push(physical);
                 kept.push(entry);
             } catch (_error) {
-                // Unusable entry: not restored, not kept.
+                skip(entry, "folder is missing");
             }
         }
         if (kept.length !== store.workspaces.length) {

@@ -123,7 +123,8 @@ async function download({ purpose, url, output, accept, cookie, asset, signal },
         try {
             route = classifyDownload(purpose, url);
         } catch (error) {
-            throw policyError("unapproved-destination", source, hop, error.destinationSummary || null);
+            throw policyError("unapproved-destination", source, hop,
+                error.destinationSummary || { scheme: "unknown", hostname: "unparseable", port: "unknown", pathType: "unparseable" });
         }
         if (visitedExternal && route.cookie) {
             throw policyError("external-to-account-redirect", source, hop);
@@ -150,7 +151,13 @@ async function download({ purpose, url, output, accept, cookie, asset, signal },
                     challenge = "challenge";
                 }
                 const retryAfter = response.headers["retry-after"];
-                return { status, challenge, ...(typeof retryAfter === "string" ? { retryAfter } : {}) };
+                return {
+                    status,
+                    challenge,
+                    route: route.label || "unlabeled",
+                    contentType: String(response.headers["content-type"] || "unknown").split(";")[0],
+                    ...(typeof retryAfter === "string" ? { retryAfter } : {})
+                };
             }
             if (response.headers["content-encoding"] && response.headers["content-encoding"] !== "identity") {
                 response.destroy();
@@ -265,6 +272,14 @@ async function main() {
     }
     const [url, cookie] = input.split("\0");
     const result = await download({ purpose, url, output, accept, cookie });
+    // Sanitized transfer diagnostics: transport facts only (status, route
+    // class, content type) — never URLs, query parameters or credentials.
+    if (["file", "whole-model", "test"].includes(purpose)) {
+        const parts = [`route=${result.route || "initial"}`, `status=${result.status}`];
+        if (result.contentType) parts.push(`contentType=${result.contentType}`);
+        if (result.challenge) parts.push(`challenge=yes`);
+        console.error(`[MMF] Transfer diagnostics: ${parts.join(" ")}`);
+    }
     if (["file", "whole-model", "test"].includes(purpose) && output) {
         const structure = validateStlStructure(output);
         if (!structure.valid && structure.reason !== "not-stl") {

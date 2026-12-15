@@ -2607,7 +2607,7 @@ download_model_images() {
             local existing_image_size
             existing_image_size=$(get_file_size "$canonical_image_path")
             echo -e "  ${GREEN}[SKIP] Image already downloaded: $(basename "$canonical_image_path") (${existing_image_size} bytes)${NC}"
-            successful_downloads=$((successful_downloads + 1))
+            skipped_downloads=$((skipped_downloads + 1))
             emit_asset_progress_unit "$model_id" "image" "skipped"
             continue
         fi
@@ -3163,113 +3163,128 @@ if [[ "$TEST_MODE" == true ]]; then
     echo -e "${YELLOW}=======================================${NC}"
     echo -e "${YELLOW}   RUNNING IN TEST MODE${NC}"
     echo -e "${YELLOW}=======================================${NC}"
+    # Find the first model that is NOT already complete; if every selected
+    # model is already complete there is nothing to test and no payload
+    # download may occur.
+    test_json=""
+    test_model_dir=""
+    for json_file in "${model_json_files[@]}"; do
+        model_id=$(basename "$json_file" | sed 's/model_//; s/.json//')
+        local_test_dir=$(resolve_model_dir "$model_id" "$json_file")
+        if ! model_assets_already_archived "$local_test_dir" "$json_file" "$model_id"; then
+            test_json="$json_file"
+            test_model_dir="$local_test_dir"
+            break
+        fi
+    done
+
+    if [[ -z "$test_json" ]]; then
+        echo -e "${GREEN}All ${#model_json_files[@]} selected model(s) are already complete; skipping the transfer test (no payload download).${NC}"
+        emit_progress_event "{\"step\":\"test\",\"event\":\"done\"}"
+        exit 0
+    fi
+
+    json_file="$test_json"
+    model_dir="$test_model_dir"
     echo "Testing one transfer from the first available model..."
     emit_progress_event "{\"step\":\"test\",\"event\":\"start\"}"
     echo ""
-    
-    # Find first JSON file with download URLs
-    for json_file in "${model_json_files[@]}"; do
-        model_id=$(basename "$json_file" | sed 's/model_//; s/.json//')
-        test_line=$($JQ_CMD -r '.files.items[]? | select(.download_url != null and .download_url != "") | "\((.filename // "") | @base64)|\((.download_url // "") | @base64)|\(.size // "")"' "$json_file" 2>/dev/null | head -1)
 
-        if [[ -n "$test_line" ]]; then
-            echo -e "${BLUE}Testing with model $model_id${NC}"
-            
-            # Get first file from this model
-            filename="$(printf '%s' "$test_line" | cut -d'|' -f1 | "$JQ_CMD" -Rr '@base64d')"
-            download_url="$(decode_download_url "$(printf '%s' "$test_line" | cut -d'|' -f2)")"
-            test_file_size_meta="$(metadata_size_to_bytes "$(trim_field "$(echo "$test_line" | cut -d'|' -f3)")")"
+    model_id=$(basename "$json_file" | sed 's/model_//; s/.json//')
+    test_line=$($JQ_CMD -r '.files.items[]? | select(.download_url != null and .download_url != "") | "\((.filename // "") | @base64)|\((.download_url // "") | @base64)|\(.size // "")"' "$json_file" 2>/dev/null | head -1)
 
-            if ! ensure_model_download_plan "$json_file" "$model_id" "."; then
-                abort_no_space "running test mode download for model $model_id"
-            fi
-            if ! ensure_file_download_space "." "$filename" "$test_file_size_meta"; then
-                abort_no_space "running test mode download for $filename"
-            fi
+    if [[ -z "$test_line" ]]; then
+        echo -e "${RED}No downloadable files found for testing${NC}"
+        echo -e "${YELLOW}If the listed models genuinely ship no files, this is expected. Pick a model with files for --test.${NC}"
+        emit_progress_event "{\"step\":\"test\",\"event\":\"failed\"}"
+        exit 1
+    fi
 
-            if [[ -z "$download_url" || "$download_url" == "null" ]]; then
-                continue
-            fi
-            
-            echo -e "  Downloading: ${CYAN}$filename${NC}"
-            
-            test_file="test_download_${model_id}.tmp"
+    echo -e "${BLUE}Testing with model $model_id${NC}"
 
+    # Get first file from this model
+    filename="$(printf '%s' "$test_line" | cut -d'|' -f1 | "$JQ_CMD" -Rr '@base64d')"
+    download_url="$(decode_download_url "$(printf '%s' "$test_line" | cut -d'|' -f2)")"
+    case "$download_url" in
+        "//"*) download_url="https:${download_url}" ;;
+        "/*") download_url="${MMF_BASE_URL}${download_url}" ;;
+    esac
+    test_file_size_meta="$(metadata_size_to_bytes "$(trim_field "$(echo "$test_line" | cut -d'|' -f3)")")"
+
+    if ! ensure_model_download_plan "$json_file" "$model_id" "."; then
+        abort_no_space "running test mode download for model $model_id"
+    fi
+    if ! ensure_file_download_space "." "$filename" "$test_file_size_meta"; then
+        abort_no_space "running test mode download for $filename"
+    fi
+
+    echo -e "  Downloading: ${CYAN}$filename${NC}"
+
+    test_file="test_download_${model_id}.tmp"
+
+    echo ""
+
+    app_throttle_attempts=0
+    while true; do
+        if download_file_with_guards "$download_url" "$test_file" "application/octet-stream" "running test mode download" "$(basename "$test_file")" test; then
+            file_size=$(get_file_size "$test_file")
+            echo -e "${GREEN}[OK] TEST PASSED${NC}"
+            echo -e "  Successfully downloaded ${CYAN}$filename${NC} (${file_size} bytes)"
+            echo "  File appears to be valid (not an error page)"
             echo ""
-
-            app_throttle_attempts=0
-            while true; do
-                if download_file_with_guards "$download_url" "$test_file" "application/octet-stream" "running test mode download" "$(basename "$test_file")" test; then
-                    file_size=$(get_file_size "$test_file")
-                    echo -e "${GREEN}[OK] TEST PASSED${NC}"
-                    echo -e "  Successfully downloaded ${CYAN}$filename${NC} (${file_size} bytes)"
-                    echo "  File appears to be valid (not an error page)"
-                    echo ""
-                    echo -e "${GREEN}Transfer test passed. You can now run the full download:${NC}"
-                    echo "  bash $(basename "$0")"
-                    rm -f "$test_file"
-                    emit_progress_event "{\"step\":\"test\",\"event\":\"done\"}"
-                    exit 0
-                fi
-
-                if [[ "$DOWNLOAD_LAST_CURL_EXIT" -eq 23 ]]; then
-                    rm -f "$test_file" "${test_file}.part"
-                    emit_progress_event "{\"step\":\"test\",\"event\":\"failed\"}"
-                    abort_write_failure "running test mode download" "$(dirname "$test_file")"
-                fi
-
-                if is_cloudflare_challenge_failure; then
-                    rm -f "$test_file" "${test_file}.part" "$DOWNLOAD_LAST_TMP_FILE"
-                    wait_out_cloudflare_cooldown "running test mode download"
-                    continue
-                fi
-
-                if is_app_throttle_failure && [[ $app_throttle_attempts -lt $MAX_APP_THROTTLE_ATTEMPTS_PER_ITEM ]]; then
-                    app_throttle_attempts=$((app_throttle_attempts + 1))
-                    rm -f "$test_file" "${test_file}.part" "$DOWNLOAD_LAST_TMP_FILE"
-                    wait_out_app_throttle "running test mode download"
-                    continue
-                fi
-
-                if [[ -n "$DOWNLOAD_LAST_TMP_FILE" ]] && [[ -f "$DOWNLOAD_LAST_TMP_FILE" ]] && is_html_error "$DOWNLOAD_LAST_TMP_FILE"; then
-                    echo -e "${RED}[FAIL] TEST FAILED${NC}"
-                    echo -e "${RED}Downloaded file is an HTML error page, not the actual file${NC}"
-                    echo ""
-                    echo ""
-                    echo -e "${YELLOW}Common causes:${NC}"
-                    echo "  1. Cookie expired - get a fresh cookie from browser"
-                    echo "  2. Missing cf_clearance token - copy cookie from download request, not page view"
-                    echo "  3. Not logged in - make sure you're logged into MyMiniFactory in browser"
-                    echo "  4. Cookie formatting error - check for extra quotes or special characters"
-                    echo ""
-                    echo -e "${CYAN}How to get a fresh cookie:${NC}"
-                    echo "  1. Open MyMiniFactory in browser, log in"
-                    echo "  2. Download any file from any model"
-                    echo "  3. F12 -> Network -> Find 'download' request"
-                    echo "  4. Copy the Cookie header value"
-                    echo "  5. Supply the cookie on private standard input"
-                else
-                    echo -e "${RED}[FAIL] TEST FAILED${NC}"
-                    echo -e "${RED}Download failed (curl exit ${DOWNLOAD_LAST_CURL_EXIT}, HTTP ${DOWNLOAD_LAST_HTTP_CODE:-unknown})${NC}"
-                    echo "Check cookie validity and your network connection."
-                fi
-
-                rm -f "$test_file" "${test_file}.part" "$DOWNLOAD_LAST_TMP_FILE"
-                emit_progress_event "{\"step\":\"test\",\"event\":\"failed\"}"
-                exit 1
-            done
-        else
-            is_bought=$($JQ_CMD -r 'if has("is_bought") and .is_bought != null then (.is_bought | tostring) else "unknown" end' "$json_file" 2>/dev/null)
-            if [[ "$is_bought" == "false" ]]; then
-                echo -e "${YELLOW}! Model $model_id lists no downloadable files (is_bought=false, which is not an ownership test).${NC}"
-            fi
+            echo -e "${GREEN}Transfer test passed. You can now run the full download:${NC}"
+            echo "  bash $(basename "$0")"
+            rm -f "$test_file"
+            emit_progress_event "{\"step\":\"test\",\"event\":\"done\"}"
+            exit 0
         fi
+
+        if [[ "$DOWNLOAD_LAST_CURL_EXIT" -eq 23 ]]; then
+            rm -f "$test_file" "${test_file}.part"
+            emit_progress_event "{\"step\":\"test\",\"event\":\"failed\"}"
+            abort_write_failure "running test mode download" "$(dirname "$test_file")"
+        fi
+
+        if is_cloudflare_challenge_failure; then
+            rm -f "$test_file" "${test_file}.part" "$DOWNLOAD_LAST_TMP_FILE"
+            wait_out_cloudflare_cooldown "running test mode download"
+            continue
+        fi
+
+        if is_app_throttle_failure && [[ $app_throttle_attempts -lt $MAX_APP_THROTTLE_ATTEMPTS_PER_ITEM ]]; then
+            app_throttle_attempts=$((app_throttle_attempts + 1))
+            rm -f "$test_file" "${test_file}.part" "$DOWNLOAD_LAST_TMP_FILE"
+            wait_out_app_throttle "running test mode download"
+            continue
+        fi
+
+        if [[ -n "$DOWNLOAD_LAST_TMP_FILE" ]] && [[ -f "$DOWNLOAD_LAST_TMP_FILE" ]] && is_html_error "$DOWNLOAD_LAST_TMP_FILE"; then
+            echo -e "${RED}[FAIL] TEST FAILED${NC}"
+            echo -e "${RED}Downloaded file is an HTML error page, not the actual file${NC}"
+            echo ""
+            echo ""
+            echo -e "${YELLOW}Common causes:${NC}"
+            echo "  1. Cookie expired - get a fresh cookie from browser"
+            echo "  2. Missing cf_clearance token - copy cookie from download request, not page view"
+            echo "  3. Not logged in - make sure you're logged into MyMiniFactory in browser"
+            echo "  4. Cookie formatting error - check for extra quotes or special characters"
+            echo ""
+            echo -e "${CYAN}How to get a fresh cookie:${NC}"
+            echo "  1. Open MyMiniFactory in browser, log in"
+            echo "  2. Download any file from any model"
+            echo "  3. F12 -> Network -> Find 'download' request"
+            echo "  4. Copy the Cookie header value"
+            echo "  5. Supply the cookie on private standard input"
+        else
+            echo -e "${RED}[FAIL] TEST FAILED${NC}"
+            echo -e "${RED}Download failed (curl exit ${DOWNLOAD_LAST_CURL_EXIT}, HTTP ${DOWNLOAD_LAST_HTTP_CODE:-unknown})${NC}"
+            echo "Check cookie validity and your network connection."
+        fi
+
+        rm -f "$test_file" "${test_file}.part" "$DOWNLOAD_LAST_TMP_FILE"
+        emit_progress_event "{\"step\":\"test\",\"event\":\"failed\"}"
+        exit 1
     done
-    
-    echo -e "${RED}No downloadable files found for testing${NC}"
-    echo -e "${YELLOW}If the listed models genuinely ship no files, this is expected. Pick a model with files for --test.${NC}"
-    emit_progress_event "{\"step\":\"test\",\"event\":\"failed\"}"
-    exit 1
 fi
 
 # FULL DOWNLOAD MODE
@@ -3281,6 +3296,8 @@ echo ""
 current_file=0
 total_downloads=0
 successful_downloads=0
+skipped_downloads=0
+models_zip_created=0
 consecutive_failures=0
 images_unwritable=0
 images_missing=0
@@ -3397,7 +3414,7 @@ for json_file in "${model_json_files[@]}"; do
         model_file_successful_downloads=$downloadable_file_count
         model_assets_complete=1
         models_zip_skipped=$((models_zip_skipped + 1))
-        successful_downloads=$((successful_downloads + downloadable_file_count))
+        skipped_downloads=$((skipped_downloads + downloadable_file_count))
     fi
 
     # Extract downloadable files from metadata
@@ -3415,6 +3432,7 @@ for json_file in "${model_json_files[@]}"; do
         whole_model_ok=0
         if [[ "$WHOLE_MODEL_ROUTE" == "1" ]] && try_whole_model_archive "$model_dir" "$model_id" "$json_file"; then
             whole_model_ok=1
+            models_zip_created=$((models_zip_created + 1))
             total_downloads=$((total_downloads + 1))
             successful_downloads=$((successful_downloads + 1))
             model_file_successful_downloads=$downloadable_file_count
@@ -3460,6 +3478,30 @@ for json_file in "${model_json_files[@]}"; do
                 continue
             fi
 
+            # Cached-metadata healing: MMF delivers some creator-supplied ZIP
+            # routes as host-relative paths. Resolve them against the
+            # first-party origin so older cached metadata keeps working
+            # without regeneration.
+            case "$download_url" in
+                "//"*) download_url="https:${download_url}" ;;
+                "/*") download_url="${MMF_BASE_URL}${download_url}" ;;
+            esac
+
+            if [[ "$filename" == *.zip ]] && [[ "$download_url" == "${MMF_BASE_URL}/download/${model_id}?downloadfile="* ]]; then
+                # The canonical query route serves raw STL/LYS payloads but
+                # returns an HTML page for ZIPs (verified live). A ZIP whose
+                # original route was collapsed to the canonical one cannot be
+                # healed locally; the model is marked incomplete and the run
+                # continues.
+                echo -e "  ${YELLOW}! Skipping $filename: the original creator-ZIP route is missing from cached metadata (collapsed by an earlier run).${NC}"
+                echo -e "  ${YELLOW}  Delete this model's folder and re-run Step 1 to recover the original route.${NC}"
+                models_blocked_by_policy=$((models_blocked_by_policy + 1))
+                blocked_model_ids="${blocked_model_ids}${model_id} "
+                model_blocked_by_policy=1
+                emit_asset_progress_unit "$model_id" "model" "blocked"
+                break
+            fi
+
             reserved_filename="$(reserve_model_output_name "$filename" "$reserved_model_output_names")"
             reserved_model_output_names="${reserved_model_output_names}${reserved_filename}"$'\n'
             if [[ "$reserved_filename" != "$filename" ]]; then
@@ -3498,7 +3540,7 @@ for json_file in "${model_json_files[@]}"; do
             if [[ "$can_skip_existing" -eq 1 ]]; then
                 file_size=$(get_file_size "$canonical_output")
                 echo -e "  ${GREEN}[SKIP] Already downloaded: $(basename "$canonical_output") (${file_size} bytes)${NC}"
-                successful_downloads=$((successful_downloads + 1))
+                skipped_downloads=$((skipped_downloads + 1))
                 model_file_successful_downloads=$((model_file_successful_downloads + 1))
                 consecutive_failures=0
                 emit_asset_progress_unit "$model_id" "file" "skipped"
@@ -3579,9 +3621,11 @@ for json_file in "${model_json_files[@]}"; do
 
                 if [[ -n "$DOWNLOAD_LAST_TMP_FILE" ]] && [[ -f "$DOWNLOAD_LAST_TMP_FILE" ]]; then
                     if is_html_error "$DOWNLOAD_LAST_TMP_FILE"; then
+                        DOWNLOAD_LAST_RESPONSE_KIND="html"
                         echo -e "  ${RED}[FAIL] Failed: Downloaded HTML error page instead of file${NC}"
 
                     else
+                        DOWNLOAD_LAST_RESPONSE_KIND="payload"
                         echo -e "  ${RED}[FAIL] Failed validation for $(basename "$output_file")${NC}"
                     fi
 
@@ -3600,20 +3644,35 @@ for json_file in "${model_json_files[@]}"; do
                     echo -e "${RED}STOPPING: $MAX_CONSECUTIVE_FAILURES consecutive failures detected${NC}"
                     echo -e "${RED}=======================================================${NC}"
                     echo ""
-                    echo -e "${YELLOW}This indicates a systematic problem (not random failures)${NC}"
-                    echo ""
-                    echo -e "${CYAN}Most likely causes:${NC}"
-                    echo "  1. Cookie expired - get fresh cookie from browser"
-                    echo "  2. Missing cf_clearance token in cookie"
-                    echo "  3. Session logged out - log back into MyMiniFactory"
-                    echo "  4. Account permissions issue"
-                    echo ""
-                    echo -e "${CYAN}To fix:${NC}"
-                    echo "  1. Log into MyMiniFactory in your browser"
-                    echo "  2. Download a file manually to verify access"
-                    echo "  3. Copy fresh cookie from that download request (F12 -> Network)"
-                    echo "  4. Supply the cookie on private standard input"
-                    echo "  5. Run in test mode first: bash $(basename "$0") --test"
+                    if [[ "${DOWNLOAD_LAST_RESPONSE_KIND:-}" == "html" ]]; then
+                        # HTML responses on authenticated downloads that
+                        # otherwise work are an endpoint-specific failure, not
+                        # a global session problem — do not send the user
+                        # chasing their cookie.
+                        echo -e "${YELLOW}The failures were HTML pages returned where a file payload was expected.${NC}"
+                        echo -e "${YELLOW}That points at this specific endpoint/route, not at the session:${NC}"
+                        echo "  - Earlier downloads in this run authenticated successfully."
+                        echo "  - If only certain files (e.g. creator-supplied ZIPs) fail, their route is"
+                        echo "    not served by the current endpoint. Delete the affected model folder"
+                        echo "    and re-run Step 1 to refresh its metadata, then retry."
+                        echo ""
+                        echo -e "${CYAN}Completed models are recorded; re-running the batch resumes safely.${NC}"
+                    else
+                        echo -e "${YELLOW}This indicates a systematic problem (not random failures)${NC}"
+                        echo ""
+                        echo -e "${CYAN}Most likely causes:${NC}"
+                        echo "  1. Cookie expired - get fresh cookie from browser"
+                        echo "  2. Missing cf_clearance token in cookie"
+                        echo "  3. Session logged out - log back into MyMiniFactory"
+                        echo "  4. Account permissions issue"
+                        echo ""
+                        echo -e "${CYAN}To fix:${NC}"
+                        echo "  1. Log into MyMiniFactory in your browser"
+                        echo "  2. Download a file manually to verify access"
+                        echo "  3. Copy fresh cookie from that download request (F12 -> Network)"
+                        echo "  4. Supply the cookie on private standard input"
+                        echo "  5. Run in test mode first: bash $(basename "$0") --test"
+                    fi
                     exit 1
                 fi
 
@@ -3692,9 +3751,18 @@ emit_progress_event "{\"step\":\"assets\",\"event\":\"done\",\"totalModels\":$js
 echo -e "${GREEN}=======================================${NC}"
 echo -e "${GREEN}   Download Complete!${NC}"
 echo -e "${GREEN}=======================================${NC}"
-echo -e "${GREEN}Successful downloads: $successful_downloads/$total_downloads files and images${NC}"
+echo -e "${GREEN}New transfers: $successful_downloads of $total_downloads attempted downloads succeeded${NC}"
+if [[ "$skipped_downloads" -gt 0 ]]; then
+    echo -e "${CYAN}Skipped (already present and verified): $skipped_downloads files and images${NC}"
+fi
 if [[ $((total_downloads - successful_downloads)) -gt 0 ]]; then
-    echo -e "${YELLOW}Failed downloads: $((total_downloads - successful_downloads))${NC}"
+    echo -e "${YELLOW}Failed transfers: $((total_downloads - successful_downloads))${NC}"
+fi
+if [[ "$models_zip_created" -gt 0 ]]; then
+    echo -e "${CYAN}Archives newly created: $models_zip_created${NC}"
+fi
+if [[ "$models_zip_skipped" -gt 0 ]]; then
+    echo -e "${CYAN}Archives reused (already present): $models_zip_skipped${NC}"
 fi
 if [[ "$models_with_zero_files" -gt 0 ]]; then
     echo -e "${CYAN}Models listing no downloadable files (normal — renders/licences): $models_with_zero_files${NC}"

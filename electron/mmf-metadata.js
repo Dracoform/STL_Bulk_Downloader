@@ -47,13 +47,26 @@ function scrubMetadata(value, credentials, { downloadRoutes = false } = {}) {
         value.files.items.forEach((item, index) => {
             if (typeof item?.filename !== "string" || !item.filename || EMBEDDED_CREDENTIAL.test(item.filename)
                 || scrubText(item.filename, secrets) !== item.filename) return;
-            // Every declared file — raw STL/LYS and creator-supplied ZIP alike
-            // — transfers through the canonical per-file account route. The
-            // original download URL (which may be host-specific, signed, or
-            // contain secrets) is deliberately discarded: the account route
-            // 302s to the actual asset location, keeping account cookies on
-            // the first-party origin only.
-            if (typeof item.download_url === "string" && item.download_url) {
+            if (typeof item.download_url !== "string" || !item.download_url) return;
+            // Resolve relative metadata URLs against the first-party origin:
+            // MMF delivers some creator-supplied ZIP routes as host-relative
+            // paths, which are unusable and undiagnosable when left relative.
+            let resolved = item.download_url;
+            if (/^\/(?!\/)/.test(resolved)) {
+                resolved = `https://www.myminifactory.com${resolved}`;
+            }
+            if (/\.zip$/i.test(item.filename)) {
+                // Creator-supplied ZIPs keep their original asset route: the
+                // canonical per-file query route serves raw STL/LYS files but
+                // returns an HTML page for ZIP payloads (verified live). The
+                // original URL is kept in full — the account cookies only
+                // ever travel to the first-party origin, and the destination
+                // policy still classifies every transfer at request time.
+                result.files.items[index].download_url = resolved;
+            } else {
+                // Raw STL/LYS files transfer through the canonical per-file
+                // account route; the original (possibly signed) URL is
+                // deliberately discarded.
                 result.files.items[index].download_url =
                     `https://www.myminifactory.com/download/${modelId}?downloadfile=${encodeURIComponent(item.filename)}`;
             }

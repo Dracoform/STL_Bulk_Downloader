@@ -56,7 +56,10 @@ const folderGrants = createFolderGrants();
 // safety checks. Stored beside app data, no secrets.
 const workspaceGrantsPersistence = createWorkspaceGrantPersistence({
     filePath: path.join(app.getPath("userData"), "workspace-grants.json"),
-    folderGrants
+    folderGrants,
+    onSkip: (workspacePath, reason) => {
+        console.error(`[workspace] Persisted authorization for ${workspacePath} was not restored: ${reason}. Select the folder again to authorize it.`);
+    }
 });
 
 function restorePersistedWorkspaceGrants() {
@@ -2545,6 +2548,10 @@ if (!app.requestSingleInstanceLock()) {
     app.quit();
 } else {
     app.whenReady().then(() => {
+        // Restore persisted workspace authorizations at startup so a
+        // remembered workspace is usable (or explicitly reported as not
+        // restorable) before the first pipeline run.
+        restorePersistedWorkspaceGrants();
         createMainWindow();
         app.on("activate", () => {
             if (BrowserWindow.getAllWindows().length === 0) {
