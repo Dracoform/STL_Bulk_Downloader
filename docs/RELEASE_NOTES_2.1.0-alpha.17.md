@@ -1,60 +1,94 @@
-# Bulk Downloader 2.1.0-alpha.16 (Windows x64, development prerelease)
+# Bulk Downloader 2.1.0-alpha.17 (Windows x64, development prerelease)
 
-alpha.15 live testing: the workspace authorization persisted across restarts
-and first-party whole-model redirects passed, but all six remaining failures
-were **creator-supplied ZIP files** blocked at their initial route, completion
-reporting overstated incomplete models, and download-history recording
-demanded an unauthorized parent folder. This build fixes those. No
+alpha.16 live testing: the partial-completion exit worked (populated
+workspace: exit 5 with the four incomplete models correctly identified), but
+creator ZIPs still failed in two different ways depending on metadata age,
+and several reporting defects remained. This build fixes those. No
 authentication changes; sandboxing, credential containment, STL validation,
-destination validation and filesystem protections are unchanged.
+destination validation, archive verification and safe-extraction controls are
+unchanged.
 
-## Fixed: creator-supplied ZIP downloads
+## Fixed: creator-ZIP routing from cached and fresh metadata
 
-Creator ZIPs (`Northem_FemaleReaper.zip`, `PInupKnight.zip`, `base.zip`, …)
-carry metadata download URLs that point at hosts the destination policy
-cannot approve, so they were transferred as-is and blocked at
-`route=initial, hop=0` — and their URLs could carry signed query parameters.
+- **Root cause of the existing-metadata failures**: creator ZIP routes are
+  delivered by MMF as host-relative paths. Left relative they are unusable
+  and produced `unapproved-destination (route=initial, hop=0)` with no
+  destination diagnostics (an unparseable URL has no summary).
+- **Root cause of the fresh-metadata failures**: alpha.16 rewrote every file
+  to the canonical per-file query route — but that route serves raw STL/LYS
+  payloads only and returns an **HTML page for ZIP payloads** (verified
+  live). Creator ZIPs must keep their original route.
+- Now: relative URLs are resolved against `https://www.myminifactory.com` at
+  metadata time **and** at download time (cached alpha.15-era metadata is
+  healed in place, no regeneration needed); creator ZIPs keep their original
+  route; raw STL/LYS files keep the canonical route. Every transfer is still
+  classified by the destination policy at request time; cookies stay on the
+  first-party origin; nothing is allowlisted blindly.
+- A ZIP whose original route was already collapsed to the canonical one by
+  an alpha.16-era run cannot be recovered locally: the model is marked
+  incomplete with a clear instruction (delete that model's folder and re-run
+  Step 1 to refresh its metadata), and the run continues.
+- New sanitized diagnostics on every account transfer:
+  `[MMF] Transfer diagnostics: route=<class> status=<code> contentType=<mime>`,
+  plus `pathType=unparseable` for URLs that cannot be parsed at all.
 
-- Every declared file — raw STL/LYS and **creator-supplied ZIP alike** — now
-  routes through the canonical per-file account route
-  (`/download/<id>?downloadfile=<filename>`): the original, potentially
-  host-specific or signed URL is **discarded**, and MMF's own download
-  endpoint 302s to the actual asset location. Account cookies stay on the
-  first-party origin only; nothing signed is forwarded.
-- Creator ZIPs keep their original bytes, are structurally verified, and go
-  through the existing archive-integrity and safe-extraction controls.
-- Regression fixtures cover ZIP-only models and models with multiple ZIPs.
+## Fixed: transfer-test reconciliation (no payload for complete batches)
 
-## Fixed: completion reporting
+Test mode now reconciles completion **before** transferring anything: it
+tests the first model that is not already complete, and when every selected
+model is already complete it reports the fact and exits 0 with **zero
+payload downloads** — including Step 2 Test.
 
-- Policy-blocked models are counted **once per model** (deduplicated ids),
-  not once per failed file.
-- The worker exits **5** (partial completion) when required assets remain
-  missing; the GUI reports the partial result with the incomplete model ids
-  and never claims overall success for an incomplete backup.
-- Completed, previously completed, incomplete, failed-file and
-  missing-supplementary-asset counts are reported separately, and remaining
-  models continue processing after a recoverable single-model failure.
+## Fixed: ledger persistence on early worker termination
 
-## Fixed: download history authorization
+A worker abort (e.g. the consecutive-failure stop at exit 1) now still
+records the models that completed before the termination, so a repeat run
+resumes instead of re-downloading. The populated-workspace and
+empty-workspace runs converge on the same ledger.
 
-- The download ledger now lives **inside the granted workspace**
-  (`<workspace>/_downloaded/<creator>.json`) instead of its unauthorized
-  parent, so recording works with the existing picker grant.
-- Pointing the app at any batch folder of the same creator unions the
-  siblings' ledgers, preserving cross-batch reconciliation.
-- Completed models are recorded even when the batch ends partial; persisted
-  workspace grants (alpha.15) restore authorization across restarts, and
-  interrupted batches keep previously completed records.
-- A subsequent run recognizes completed models (verified archives on disk or
-  in the ledger) without unnecessary payload downloads.
+## Fixed: consistent statistics
+
+The summary no longer mixes new transfers with skips (`45/34`):
+
+- `New transfers: X of Y attempted downloads succeeded`
+- `Skipped (already present and verified): N files and images`
+- `Failed transfers: N`
+- `Archives newly created: N` / `Archives reused (already present): N`
+- Existing separate lines for incomplete/blocked models, missing
+  supplementary assets and stale-metadata notes are unchanged.
+
+## Fixed: misleading failure diagnosis
+
+Three consecutive HTML responses after successful authenticated downloads
+now produce an endpoint-specific diagnosis ("this endpoint/route, not the
+session — refresh metadata for the affected models"), not the generic
+cookie-expiry guidance. Genuine transport/auth failures keep the original
+guidance.
+
+## Workspace authorization persistence (hardening)
+
+Startup now restores persisted workspace grants before the first pipeline
+run, and every refused restoration is logged with its reason (canonical path
+changed / folder identity changed / not writable / tree safety check
+failed / missing) so an upgrade-related refusal is diagnosable instead of
+silent. Workspaces authorized before alpha.15 have no stored identity and
+need one picker selection; after that, persistence applies across restarts
+and upgrades.
 
 ## Verification
 
-Full offline suite: 21 node suites (100 assertions — including creator-ZIP
-routing, deduplicated blocked-model accounting and workspace-ledger
-regression tests) + 3 shell suites — all exit 0; Windows CI green including
-the real-Electron preload runtime smoke.
+Full offline suite: 21 node suites (98 assertions — creator-ZIP routing for
+ZIP-only and multi-ZIP models, relative-URL resolution, destination-policy
+classification) + 3 shell suites — all exit 0; `bash -n` on the pipeline
+script; Windows CI green including the real-Electron preload runtime smoke.
+
+## Known limitation
+
+Metadata written by alpha.16 collapsed creator-ZIP routes to the canonical
+query route; those URLs cannot be reconstructed locally. Affected models are
+reported incomplete with instructions (delete the model folder, re-run
+Step 1). Metadata from alpha.15 and earlier — and from this version on —
+carries the original route and needs no regeneration.
 
 ## Fixed: the workspace stays authorized across restarts
 
@@ -255,7 +289,7 @@ this release, generated by the build workflow from the final artifacts.
 Verify before running (the installer name contains spaces):
 
 ```powershell
-Get-FileHash ".\Bulk Downloader Setup 2.1.0-alpha.16.exe" | Format-List
+Get-FileHash ".\Bulk Downloader Setup 2.1.0-alpha.17.exe" | Format-List
 ```
 
 ## Install notes
