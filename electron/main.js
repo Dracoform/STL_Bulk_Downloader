@@ -11,6 +11,7 @@ const { createMmfJsonTransport } = require("./mmf-json-transport");
 const { createWorkflowLogFilter } = require("./workflow-diagnostics");
 const { createFolderGrants } = require("./folder-grants");
 const { normalizeNativePath } = require("./native-path");
+const { createWorkspaceGrantPersistence } = require("./workspace-grants-persist");
 const { createDownloadHistory } = require("./download-history");
 const { ORIGINALS_DIRECTORY, MODEL_ID } = require("./mmf-originals");
 const { createOriginalsOutcomes } = require("./originals-outcomes");
@@ -49,6 +50,22 @@ let sessionBlockReason = "";
 const sessionWork = createSessionWork();
 const requestJson = createMmfJsonTransport(https);
 const folderGrants = createFolderGrants();
+
+// Persisted workspace authorizations: the picker's grant survives restarts
+// after the same canonical folder re-passes identity, writability and tree
+// safety checks. Stored beside app data, no secrets.
+const workspaceGrantsPersistence = createWorkspaceGrantPersistence({
+    filePath: path.join(app.getPath("userData"), "workspace-grants.json"),
+    folderGrants
+});
+
+function restorePersistedWorkspaceGrants() {
+    try {
+        return workspaceGrantsPersistence.restoreGrants();
+    } catch (_error) {
+        return [];
+    }
+}
 const downloadHistory = createDownloadHistory(folderGrants);
 const MODEL_JSON_MAX_BYTES = 16 * 1024 * 1024;
 
@@ -1035,6 +1052,7 @@ function getWorkflowModelIdsPath() {
 }
 
 function ensureWorkflowPermissions(stepKey, rawConfig) {
+    restorePersistedWorkspaceGrants();
     const runtime = resolveWorkflowPaths(rawConfig);
     const config = rawConfig && typeof rawConfig === "object" ? rawConfig : {};
     const saved = loadPreferencesFromDisk();
@@ -1100,6 +1118,7 @@ function ensureWorkflowPermissions(stepKey, rawConfig) {
 }
 
 function checkWorkspaceAuthorization(rawPath) {
+    restorePersistedWorkspaceGrants();
     const requested = normalizeNativePath(typeof rawPath === "string" ? rawPath : "");
     if (!requested) {
         return { ok: false, authorized: false, writable: false, message: "No workspace selected. Use Browse (the native folder picker) to select and authorize a download folder." };
@@ -1522,7 +1541,9 @@ async function pickDirectory(payload) {
     }
 
     try {
-        return { canceled: false, path: folderGrants.grant(result.filePaths[0]) };
+        const granted = folderGrants.grant(result.filePaths[0]);
+        workspaceGrantsPersistence.persistGrant(granted);
+        return { canceled: false, path: granted };
     } catch (_error) {
         return { canceled: true, message: "Select a dedicated, existing directory without links." };
     }

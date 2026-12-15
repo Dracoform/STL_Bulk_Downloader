@@ -4,7 +4,7 @@ const { resolveOwnCatalog } = require("../electron/mmf-catalog");
 const {
     CUSTOMER_PROFILE_URL,
     OBJECT_PREVIEWS_URL,
-    requestMmfJson, scopedCookieHeader
+    requestMmfJson, scopedCookieHeader, classifyDownload, destinationSummary
 } = require("../electron/mmf-request-policy");
 
 const sampleHeaders = {
@@ -137,4 +137,68 @@ test("a changed verified account stops discovery before fetching a preview page"
     assert.equal(result.ok, false);
     assert.match(result.message, /verified account changed/);
     assert.equal(calls, 1);
+});
+
+test("first-party redirects for account purposes stay within the cookie scope", () => {
+    // The whole-model route legitimately 302s to a per-file download or an
+    // object page on the same first-party origin (observed live on model
+    // 221153). Those must classify as account routes; the cookie scope is
+    // identical because the scoped cookies already apply to the whole origin.
+    const wholeToFallback = classifyDownload("whole-model", "https://www.myminifactory.com/download/221153?downloadfile=reaper.stl");
+    assert.equal(wholeToFallback.label, "mmf-account");
+    assert.equal(wholeToFallback.cookie, true);
+
+    const objectPage = classifyDownload("whole-model", "https://www.myminifactory.com/3d-model/221153/some-slug");
+    assert.equal(objectPage.label, "mmf-account");
+    assert.equal(objectPage.cookie, true);
+
+    // Individual-file purpose unchanged.
+    const fileRoute = classifyDownload("file", "https://www.myminifactory.com/download/123?downloadfile=x.stl");
+    assert.equal(fileRoute.label, "mmf-account");
+
+    // Metadata keeps its strict endpoint shape.
+    assert.throws(() => classifyDownload("metadata", "https://www.myminifactory.com/3d-model/42/slug"), (error) => error.code === "MMF_DESTINATION_BLOCKED");
+
+    // External, insecure and credentialed targets stay blocked.
+    for (const bad of [
+        "https://example.invalid/x",
+        "http://www.myminifactory.com/download/1?downloadfile=a.stl",
+        "https://user@www.myminifactory.com/download/1?downloadfile=a.stl"
+    ]) {
+        assert.throws(() => classifyDownload("whole-model", bad), (error) => error.code === "MMF_DESTINATION_BLOCKED");
+    }
+});
+
+test("destination summaries expose path type and transport facts without sensitive data", () => {
+    const perFile = destinationSummary(new URL("https://www.myminifactory.com/download/221153?downloadfile=reaper.stl"));
+    assert.equal(perFile.pathType, "per-file-download");
+    assert.equal(perFile.hostname, "www.myminifactory.com");
+    assert.equal(perFile.port, "443");
+
+    const objectPage = destinationSummary(new URL("https://www.myminifactory.com/3d-model/221153/female-reaper-northern"));
+    assert.equal(objectPage.pathType, "object-page");
+
+    const cdn = destinationSummary(new URL("https://assets.myminifactory.com/previews/1/x.png"));
+    assert.equal(cdn.pathType, "cdn-asset");
+
+    // No slugs, ids-as-strings beyond the classification, queries or secrets
+    // may appear in the diagnostic payload.
+    const text = JSON.stringify([perFile, objectPage, cdn]);
+    assert.doesNotMatch(text, /reaper|downloadfile|\?|221153/);
+});
+
+test("blocked classification attaches a sanitized destination summary", () => {
+    try {
+        classifyDownload("whole-model", "https://external-cdn.invalid/file.zip?sig=SECRET");
+        assert.fail("expected rejection");
+    } catch (error) {
+        assert.equal(error.code, "MMF_DESTINATION_BLOCKED");
+        assert.deepEqual({ ...error.destinationSummary }, {
+            scheme: "https",
+            hostname: "external-cdn.invalid",
+            port: "443",
+            pathType: "cdn-asset"
+        });
+        assert.doesNotMatch(error.destinationSummary ? JSON.stringify(error.destinationSummary) : "", /SECRET/);
+    }
 });

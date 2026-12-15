@@ -1083,6 +1083,11 @@ download_file_with_guards() {
     if [[ "$DOWNLOAD_LAST_CURL_EXIT" -eq 90 ]]; then
         rm -f "$tmp_path"
         emit_asset_progress_unit "${model_id:-unknown}" "download" "blocked"
+        if [[ "$TEST_MODE" == "true" ]]; then
+            # Test mode is a pass/fail probe: a blocked transfer is exactly
+            # what it must report as incomplete.
+            exit 90
+        fi
         if [[ "$purpose" == "image" ]]; then
             # A blocked preview image must not fail a verified STL backup:
             # record the missing supplementary asset and let the caller skip
@@ -1091,7 +1096,12 @@ download_file_with_guards() {
             record_missing_supplementary_asset "${model_id:-unknown}" "image" "$download_url" "destination-policy" "$logical_name"
             return 90
         fi
-        exit 90
+        # A blocked account download marks the current model incomplete; the
+        # run continues with the remaining models (destination policy blocks
+        # before any further network request, so continuing is safe).
+        DOWNLOAD_LAST_FAILURE_REASON="blocked-destination"
+        record_missing_supplementary_asset "${model_id:-unknown}" "$purpose" "$download_url" "destination-policy" "$logical_name"
+        return 90
     fi
 
     if [[ "$DOWNLOAD_LAST_CURL_EXIT" -ne 0 ]]; then
@@ -3275,6 +3285,8 @@ consecutive_failures=0
 images_unwritable=0
 images_missing=0
 stale_metadata_notes=0
+models_blocked_by_policy=0
+blocked_model_ids=""
 compact_json_written=0
 zip_created=0
 models_zip_skipped=0
@@ -3371,6 +3383,7 @@ for json_file in "${model_json_files[@]}"; do
     model_file_successful_downloads=0
     model_assets_complete=0
     whole_model_ok=0
+    model_blocked_by_policy=0
     existing_assets_archive=""
 
     if model_assets_already_archived "$model_dir" "$json_file" "$model_id"; then
@@ -3549,6 +3562,16 @@ for json_file in "${model_json_files[@]}"; do
                     continue
                 fi
 
+                if [[ "$DOWNLOAD_LAST_FAILURE_REASON" == "blocked-destination" ]]; then
+                    rm -f "$output_file" "${output_file}.part" "$DOWNLOAD_LAST_TMP_FILE"
+                    models_blocked_by_policy=$((models_blocked_by_policy + 1))
+                    blocked_model_ids="${blocked_model_ids}${model_id} "
+                    model_blocked_by_policy=1
+                    emit_asset_progress_unit "$model_id" "model" "blocked"
+                    echo -e "  ${YELLOW}[BLOCKED] Download destination rejected by policy; marking model $model_id incomplete and continuing with the next model.${NC}"
+                    break
+                fi
+
                 if is_app_throttle_failure && [[ $app_throttle_attempts -lt $MAX_APP_THROTTLE_ATTEMPTS_PER_ITEM ]]; then
                     app_throttle_attempts=$((app_throttle_attempts + 1))
                     rm -f "$output_file" "${output_file}.part" "$DOWNLOAD_LAST_TMP_FILE"
@@ -3604,6 +3627,13 @@ for json_file in "${model_json_files[@]}"; do
     fi
 
     if [[ "$model_file_successful_downloads" -eq 0 ]]; then
+        if [[ "${model_blocked_by_policy:-0}" -eq 1 ]]; then
+            echo -e "${YELLOW}  ! Model $model_id incomplete: download destinations were rejected by policy. Metadata kept for retry.${NC}"
+            emit_asset_progress_unit "$model_id" "model" "blocked"
+            emit_asset_progress_model_done "$model_id"
+            echo ""
+            continue
+        fi
         echo -e "${YELLOW}  ! No files could be downloaded for model $model_id. Removing metadata/images output for copyright compliance.${NC}"
         rm -rf "$model_dir"
         models_without_file_downloads=$((models_without_file_downloads + 1))
@@ -3678,6 +3708,10 @@ fi
 if [[ "$stale_metadata_notes" -gt 0 ]]; then
     echo -e "${CYAN}Files whose size differs from the recorded metadata (kept, structure verified): $stale_metadata_notes${NC}"
     echo -e "${CYAN}  The MMF metadata for those models is likely stale. Files were kept and will not be re-downloaded.${NC}"
+fi
+if [[ "$models_blocked_by_policy" -gt 0 ]]; then
+    echo -e "${YELLOW}Models incomplete (destination blocked by policy, kept for retry): $models_blocked_by_policy${NC}"
+    echo -e "${CYAN}  Model ids: ${blocked_model_ids}${NC}"
 fi
 if [[ "$models_zip_skipped" -gt 0 ]]; then
     echo -e "${GREEN}Models skipped (assets ZIP already present): $models_zip_skipped${NC}"

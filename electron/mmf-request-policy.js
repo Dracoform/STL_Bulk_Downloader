@@ -85,14 +85,40 @@ const ZIP_ORIGIN = "https://dlcc.myminifactory.com";
 
 function destinationSummary(url) {
     try {
-        return {
+        const summary = {
             scheme: url.protocol.replace(":", ""),
             hostname: url.hostname,
             port: url.port || (url.protocol === "https:" ? "443" : "80")
         };
+        // Safe route-type classification: identifies the rejected path shape
+        // without exposing slugs, identifiers, queries, or credentials.
+        summary.pathType = classifyPathType(url);
+        return summary;
     } catch (_error) {
         return null;
     }
+}
+
+function classifyPathType(url) {
+    if (url.hostname !== "www.myminifactory.com") {
+        return "cdn-asset";
+    }
+    if (/^\/download\/\d+$/.test(url.pathname) && !url.search) {
+        return "whole-model-download";
+    }
+    if (/^\/download\/\d+$/.test(url.pathname) && url.searchParams.get("downloadfile")) {
+        return "per-file-download";
+    }
+    if (/^\/3d-model\//.test(url.pathname)) {
+        return "object-page";
+    }
+    if (/^\/api\//.test(url.pathname)) {
+        return "api-route";
+    }
+    if (/^\/users\//.test(url.pathname)) {
+        return "profile-page";
+    }
+    return "other-first-party";
 }
 
 function safeUrl(rawUrl) {
@@ -138,11 +164,17 @@ function classifyDownload(purpose, rawUrl) {
     }
     const result = { url, target: match[2] + (match[3] || ""), cookie: false };
     if (url.origin === MMF_ORIGIN) {
-        const metadata = purpose === "metadata" && /^\/api\/v2\/objects\/\d+$/.test(url.pathname) && !match[3];
-        const whole = purpose === "whole-model" && /^\/download\/\d+$/.test(url.pathname) && !match[3];
-        const file = (purpose === "file" || purpose === "test") && /^\/download\/\d+$/.test(url.pathname)
-            && [...url.searchParams].length === 1 && Boolean(url.searchParams.get("downloadfile"));
-        if (metadata || whole || file) {
+        // First-party destinations for account-bearing purposes stay inside
+        // the exact cookie scope the browser model already applies: the
+        // account cookies are scoped to this origin's root, so any HTTPS path
+        // on it is an equally-scoped destination. Legitimate flows redirect
+        // between /download/<id>, per-file downloads and object pages.
+        if (purpose === "metadata") {
+            const metadata = /^\/api\/v2\/objects\/\d+$/.test(url.pathname) && !match[3];
+            if (metadata) {
+                return { ...result, cookie: true, label: "mmf-account" };
+            }
+        } else if (["whole-model", "file", "test"].includes(purpose)) {
             return { ...result, cookie: true, label: "mmf-account" };
         }
     }
