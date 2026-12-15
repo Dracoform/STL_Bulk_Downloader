@@ -142,7 +142,7 @@ let categorySelectionMap = new Map();
 const MODEL_LIST_UI_PAGE_SIZE = 20;
 const CATALOG_LOAD_MODES = ["listing", "library", "creator"];
 const BATCH_SIZE_OPTIONS = ["10", "25", "50", "100", "all"];
-const BATCH_STATUS_OPTIONS = ["idle", "running", "completed", "failed", "interrupted"];
+const BATCH_STATUS_OPTIONS = ["idle", "running", "completed", "partial", "failed", "interrupted"];
 const DOWNLOAD_HISTORY_LIMIT = 20;
 let modelListUiPage = 1;
 let modelSearchQuery = "";
@@ -3587,7 +3587,10 @@ function beginBatchPipeline(plan) {
 function finalizeBatchPipelineSuccess() {
     if (!activeBatchPlan || activeBatchPlan.sessionRevision !== managedSession.revision) return;
     const completed = new Set(sanitizeNumericIdList(batchProgressState.completedIds));
-    const completedNow = activeBatchPlan ? sanitizeNumericIdList(activeBatchPlan.ids) : [];
+    // Only models that actually completed this run are "completed now" — on a
+    // partial pipeline this excludes blocked/failed models.
+    const plannedIds = sanitizeNumericIdList(activeBatchPlan.ids);
+    const completedNow = plannedIds.filter((id) => completed.has(id));
     completedNow.forEach((id) => completed.add(id));
 
     batchProgressState.completedIds = [...completed];
@@ -3630,6 +3633,50 @@ function finalizeBatchPipelineSuccess() {
     pipelineProgressState.detail = "All pipeline steps finished for this batch.";
     pipelineProgressState.percent = 100;
     renderPipelineProgressUi();
+    scheduleSettingsSave();
+}
+
+function finalizeBatchPipelinePartial(message) {
+    if (!activeBatchPlan || activeBatchPlan.sessionRevision !== managedSession.revision) return;
+    // Only the models that ACTUALLY completed count as done — never the whole
+    // plan. The completed ones are recorded so a retry does not repeat them.
+    const completed = new Set(sanitizeNumericIdList(batchProgressState.completedIds));
+    const plannedIds = sanitizeNumericIdList(activeBatchPlan.ids);
+    const completedNow = plannedIds.filter((id) => completed.has(id));
+    const incompleteIds = plannedIds.filter((id) => !completed.has(id));
+    completedNow.forEach((id) => completed.add(id));
+
+    batchProgressState.completedIds = [...completed];
+    batchProgressState.inProgress = false;
+    batchProgressState.inProgressIds = [];
+    batchProgressState.lastCompletedAt = new Date().toISOString();
+    batchProgressState.lastStatus = "partial";
+    batchProgressState.lastError = message || "Some models are incomplete.";
+
+    const currentDownloadRoot = getActiveDownloadsPath();
+    if (currentDownloadRoot) {
+        rememberDownloadRoot(currentDownloadRoot, { save: false });
+    }
+
+    if (!activeBatchPlan.originals && mmfDesktopApi && mmfDesktopApi.recordDownloadedIds && completedNow.length > 0) {
+        const ledgerRoot = getActiveDownloadsPath();
+        if (ledgerRoot) {
+            Promise.resolve(mmfDesktopApi.recordDownloadedIds({ basePath: ledgerRoot, ids: completedNow, sessionRevision: activeBatchPlan.sessionRevision }))
+                .then((res) => {
+                    if (res && res.ok) {
+                        appendRunLog(`[resume] Recorded ${completedNow.length} completed model(s); ${res.total} known downloaded for this creator.`);
+                    } else if (res && res.message) {
+                        appendRunLog(`[resume] Could not update the downloaded list: ${res.message}`, "stderr");
+                    }
+                })
+                .catch((err) => appendRunLog(`[resume] Could not update the downloaded list: ${String(err && err.message ? err.message : err)}`, "stderr"));
+        }
+    }
+
+    activeBatchPlan = null;
+    sessionPipelineCompletedIds.clear();
+    reconcileBatchProgressWithCurrentIds();
+    updateBatchStatusUi();
     scheduleSettingsSave();
 }
 
@@ -3813,6 +3860,21 @@ async function executePipeline(sessionRevision = managedSession.revision) {
                     finalizeBatchPipelineFailure(message);
                     return;
                 }
+            }
+            if (outcome.type === "completed" && outcome.partial && !outcome.stopRequested) {
+                // Exit 5: required assets are missing for at least one model.
+                // Record the completed ones, report the partial result and
+                // never claim overall success.
+                appendRunLog(`[pipeline] ${step.label} finished with incomplete models (exit code ${outcome.code}).`);
+                const plannedIds = sanitizeNumericIdList(activeBatchPlan ? activeBatchPlan.ids : []);
+                const doneSet = new Set(sanitizeNumericIdList(batchProgressState.completedIds));
+                const incompleteIds = plannedIds.filter((id) => !doneSet.has(id));
+                const partialMessage = incompleteIds.length > 0
+                    ? `Backup partially completed: ${plannedIds.length - incompleteIds.length} of ${plannedIds.length} models. Incomplete model ids: ${incompleteIds.join(", ")}. Run again to finish them.`
+                    : "Backup partially completed. Some required assets are missing — see the run log.";
+                setRunStatus(partialMessage, "warn");
+                finalizeBatchPipelinePartial(partialMessage);
+                return;
             }
             if (outcome.type === "completed" && outcome.success) {
                 appendRunLog(`[pipeline] ${step.label} completed successfully.`);

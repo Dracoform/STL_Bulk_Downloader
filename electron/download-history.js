@@ -5,14 +5,17 @@ const { writePrivateRecord } = require("./desktop-credential-store");
 const MAX_LEDGER_BYTES = 16 * 1024 * 1024;
 
 function createDownloadHistory(folderGrants) {
+    // The ledger lives INSIDE the granted workspace folder (not its parent):
+    // the picker authorizes the workspace, so the history must stay inside
+    // that grant to be writable, and it survives creator-folder deletion
+    // because creator folders live under <workspace>/stl_files/.
     function downloadLedgerPath(basePath, scope) {
         const cleaned = basePath.replace(/[\\/]+$/, "");
-        const parent = path.dirname(cleaned);
         const stem = path.basename(cleaned).replace(/_\d+$/, "");
-        if (!stem) {
+        if (!stem || !path.basename(cleaned)) {
             return null;
         }
-        return { dir: path.join(parent, "_downloaded"), file: path.join(parent, "_downloaded", `${stem}${scope ? "." + scope : ""}.json`), stem };
+        return { dir: path.join(cleaned, "_downloaded"), file: path.join(cleaned, "_downloaded", `${stem}${scope ? "." + scope : ""}.json`), stem };
     }
 
     function readDownloadLedger(loc) {
@@ -89,6 +92,11 @@ function createDownloadHistory(folderGrants) {
             return { ok: false, message: "Select an authorized folder before scanning downloads." };
         }
         const roots = folderGrants.allow(cleaned) ? [cleaned] : [];
+        // Ledger roots: the batch folder itself plus any granted sibling batch
+        // folders of the same creator — each keeps its own ledger inside the
+        // workspace, so pointing at any batch folder finds the creator's
+        // records.
+        const ledgerRoots = new Set([cleaned]);
         try {
             if (folderGrants.allow(parent)) {
                 const siblingPattern = new RegExp(
@@ -97,7 +105,10 @@ function createDownloadHistory(folderGrants) {
                 for (const entry of fs.readdirSync(parent, { withFileTypes: true })) {
                     if (entry.isDirectory() && siblingPattern.test(entry.name)) {
                         const sibling = path.join(parent, entry.name);
-                        if (sibling !== cleaned && folderGrants.allow(sibling)) roots.push(sibling);
+                        if (sibling !== cleaned && folderGrants.allow(sibling)) {
+                            ledgerRoots.add(sibling);
+                            roots.push(sibling);
+                        }
                     }
                 }
             }
@@ -147,12 +158,16 @@ function createDownloadHistory(folderGrants) {
         // The ledger covers everything already uploaded and deleted; the folders
         // cover anything downloaded before the ledger existed, or restored by hand.
         const onDisk = [...ids].sort((a, b) => a - b);
-        const loc = downloadLedgerPath(cleaned, scope);
+        // Union the ledgers of every granted batch folder of this creator.
         let fromLedger = [];
         let ledgerError = false;
-        if (folderGrants.allow(parent)) {
+        for (const ledgerRoot of ledgerRoots) {
+            const loc = downloadLedgerPath(ledgerRoot, scope);
+            if (!loc) {
+                continue;
+            }
             try {
-                fromLedger = readDownloadLedger(loc).ids;
+                fromLedger.push(...readDownloadLedger(loc).ids);
             } catch (_error) {
                 ledgerError = true;
             }

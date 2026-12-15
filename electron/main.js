@@ -1796,9 +1796,20 @@ function startProcessRun(plan) {
     function finishRun(code, signal) {
         if (activeRun !== runRecord) return;
         activeRun = null;
+        // Exit 5 = partial completion: required assets are missing for at
+        // least one model (see the worker's summary). It must be reported as
+        // an explicit partial result — never as overall success.
+        const partial = code === 5;
         emitWorkflowState(runRecord.stopRequested
             ? { type: "stopped", runId, code, signal }
-            : { type: "completed", runId, code, signal, ...(originals?.finish(code) || { success: code === 0 }) });
+            : {
+                type: "completed",
+                runId,
+                code,
+                signal,
+                partial,
+                ...(originals?.finish(code) || { success: code === 0 || code === 5 })
+            });
     }
 
     child.on("close", (code, signal) => {

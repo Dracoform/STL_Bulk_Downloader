@@ -72,11 +72,13 @@ const missing = scanDownloadedModelIds({ basePath: path.join(root, "NeverSeen") 
 check("an unknown creator reports nothing, without failing", [], missing.ids);
 
 // ---- the case that matters at scale: a large catalogue is uploaded and the
-// folders deleted to reclaim the disk. The record has to survive that, or the
-// next time the creator adds a model the whole catalogue comes down again.
+// downloaded model folders are deleted to reclaim the disk. The record has to
+// survive that, or the next time the creator adds a model the whole catalogue
+// comes down again. The ledger lives inside the granted workspace, so it
+// survives model-folder deletion.
 recordDownloadedIds({ basePath: path.join(root, "Creator"), ids: r.ids });
 for (const f of ["Creator", "Creator_2", "Creator_3"]) {
-    fs.rmSync(path.join(root, f), { recursive: true, force: true });
+    fs.rmSync(path.join(root, f, "stl_files"), { recursive: true, force: true });
 }
 
 const afterDelete = scanDownloadedModelIds({ basePath: path.join(root, "Creator") });

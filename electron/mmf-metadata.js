@@ -47,14 +47,15 @@ function scrubMetadata(value, credentials, { downloadRoutes = false } = {}) {
         value.files.items.forEach((item, index) => {
             if (typeof item?.filename !== "string" || !item.filename || EMBEDDED_CREDENTIAL.test(item.filename)
                 || scrubText(item.filename, secrets) !== item.filename) return;
-            try {
-                const route = classifyDownload("file", item.download_url);
-                if (!route.cookie) {
-                    result.files.items[index].download_url =
-                        `https://www.myminifactory.com/download/${modelId}?downloadfile=${encodeURIComponent(item.filename)}`;
-                }
-            } catch (_error) {
-                // Leave unapproved destinations subject to the normal download policy.
+            // Every declared file — raw STL/LYS and creator-supplied ZIP alike
+            // — transfers through the canonical per-file account route. The
+            // original download URL (which may be host-specific, signed, or
+            // contain secrets) is deliberately discarded: the account route
+            // 302s to the actual asset location, keeping account cookies on
+            // the first-party origin only.
+            if (typeof item.download_url === "string" && item.download_url) {
+                result.files.items[index].download_url =
+                    `https://www.myminifactory.com/download/${modelId}?downloadfile=${encodeURIComponent(item.filename)}`;
             }
         });
     }

@@ -3564,8 +3564,6 @@ for json_file in "${model_json_files[@]}"; do
 
                 if [[ "$DOWNLOAD_LAST_FAILURE_REASON" == "blocked-destination" ]]; then
                     rm -f "$output_file" "${output_file}.part" "$DOWNLOAD_LAST_TMP_FILE"
-                    models_blocked_by_policy=$((models_blocked_by_policy + 1))
-                    blocked_model_ids="${blocked_model_ids}${model_id} "
                     model_blocked_by_policy=1
                     emit_asset_progress_unit "$model_id" "model" "blocked"
                     echo -e "  ${YELLOW}[BLOCKED] Download destination rejected by policy; marking model $model_id incomplete and continuing with the next model.${NC}"
@@ -3629,6 +3627,8 @@ for json_file in "${model_json_files[@]}"; do
     if [[ "$model_file_successful_downloads" -eq 0 ]]; then
         if [[ "${model_blocked_by_policy:-0}" -eq 1 ]]; then
             echo -e "${YELLOW}  ! Model $model_id incomplete: download destinations were rejected by policy. Metadata kept for retry.${NC}"
+            models_blocked_by_policy=$((models_blocked_by_policy + 1))
+            blocked_model_ids="${blocked_model_ids}${model_id} "
             emit_asset_progress_unit "$model_id" "model" "blocked"
             emit_asset_progress_model_done "$model_id"
             echo ""
@@ -3675,6 +3675,12 @@ for json_file in "${model_json_files[@]}"; do
     ACTIVE_STAGING_DIR=""
 
     emit_asset_progress_unit "$model_id" "model" "completed"
+    if [[ "${model_blocked_by_policy:-0}" -eq 1 ]]; then
+        # Count every policy-blocked model exactly once, even when some of its
+        # files downloaded successfully before the block.
+        models_blocked_by_policy=$((models_blocked_by_policy + 1))
+        blocked_model_ids="${blocked_model_ids}${model_id} "
+    fi
     emit_asset_progress_model_done "$model_id"
     echo ""
 done
@@ -3726,3 +3732,11 @@ find . -name "model_*" -type d 2>/dev/null | head -5 | while read -r dir; do
     file_count=$(find "$dir" -maxdepth 1 -type f | wc -l)
     echo "  $dir: $file_count files"
 done
+
+# Partial completion: policy-blocked models leave required assets missing.
+# Exit 0 would report the backup as fully successful; exit 5 tells the app to
+# report a partial result instead.
+if [[ "$models_blocked_by_policy" -gt 0 ]]; then
+    exit 5
+fi
+exit 0
