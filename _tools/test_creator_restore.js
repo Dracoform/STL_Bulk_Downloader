@@ -68,7 +68,11 @@ test("restore/reconcile/label behaviour against a simulated element set", (t) =>
     // with a fake `elements` map.
     const sliceStart = appSource.indexOf("let creatorIndexState");
     const sliceEnd = appSource.indexOf("function creatorIndexStatusLabel");
-    const slice = appSource.slice(sliceStart, sliceEnd)
+    // CI checks out with CRLF on Windows; normalize so the extraction below
+    // behaves identically on every platform (a failed match would leave
+    // top-level `let` declarations, which vm does NOT expose as sandbox
+    // properties — a subtle, platform-only test failure).
+    const slice = appSource.slice(sliceStart, sliceEnd).replace(/\r\n/g, "\n")
         .replace(/^let creatorIndexState[\s\S]*?;\n/, 'var creatorIndexState = { loaded: false, loading: false, complete: true, creators: [], warnings: [] };\n')
         .replace(/^let selectedCreator = null;$/m, 'var selectedCreator = null;')
         // renderSelectedCreatorLabel lives just after the slice; inline the
@@ -159,4 +163,37 @@ test("displayed selection and actual catalog filtering agree", () => {
     const matches = creators.filter((creator) => String(creator.creatorId) === selected.id);
     assert.equal(matches.length, 1);
     assert.equal(matches[0].name, "Alpha Works");
+});
+
+test("the extraction survives a CRLF checkout (Windows CI line endings)", (t) => {
+    // Windows CI checks the working tree out with CRLF. A line-ending-sensitive
+    // regex in the extractor would silently fail to rewrite the top-level
+    // `let` declarations; vm top-level `let` does NOT create a property on the
+    // sandbox object, so the behavioural assertions above would throw
+    // "Cannot set properties of undefined" — platform-only, hence tested here.
+    const selection = loadSelectionModule();
+    const sliceStart = appSource.indexOf("let creatorIndexState");
+    const sliceEnd = appSource.indexOf("function creatorIndexStatusLabel");
+    const slice = appSource.slice(sliceStart, sliceEnd).replace(/\r\n/g, "\n")
+        .replace(/^let creatorIndexState[\s\S]*?;\n/, 'var creatorIndexState = { loaded: false, loading: false, complete: true, creators: [], warnings: [] };\n')
+        .replace(/^let selectedCreator = null;$/m, 'var selectedCreator = null;')
+        + `
+        function renderSelectedCreatorLabel() { elements.selectedCreatorLabel.textContent = selectedCreator ? "Selected: " + selectedCreator.name : ""; }
+        function updateLoadButtonLabel() {}`;
+    const sandbox = {
+        window: { MmfCreatorSelection: selection },
+        elements: { selectedCreatorLabel: { textContent: "" }, autoLoadMyIdsBtn: { textContent: "", disabled: false } },
+        normalizeCreatorIdFilterValue: (value) => {
+            const text = String(value ?? "").trim();
+            return /^\d+$/.test(text) ? text : "";
+        }
+    };
+    vm.runInNewContext(slice, sandbox);
+    sandbox.restoreSelectedCreatorFromRecord({ catalogCreatorIdFilter: "101", catalogCreatorName: "Northern Miniatures" });
+    assert.deepEqual({ ...sandbox.selectedCreator }, { id: "101", name: "Northern Miniatures" });
+    assert.notEqual(typeof sandbox.creatorIndexState, "undefined", "creatorIndexState must be a sandbox property");
+    sandbox.creatorIndexState.loaded = true;
+    sandbox.creatorIndexState.creators = [{ creatorId: "101", name: "Renamed", username: "", modelCount: 1 }];
+    sandbox.reconcileSelectedCreator();
+    assert.equal(sandbox.selectedCreator.name, "Renamed");
 });
