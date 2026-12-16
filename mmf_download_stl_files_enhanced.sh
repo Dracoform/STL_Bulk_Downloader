@@ -2210,6 +2210,7 @@ model_assets_already_archived() {
         declared_zips=$(declared_zip_count "$source_json")
         if [[ "$declared_zips" -gt 0 ]]; then
             local declared_name="" sanitized_name=""
+            local verified=0
             while IFS= read -r declared_name; do
                 [[ -z "$declared_name" ]] && continue
                 case "$declared_name" in
@@ -2226,7 +2227,15 @@ model_assets_already_archived() {
                     echo -e "  ${YELLOW}[VERIFY] Required creator archive is corrupted or truncated: ${sanitized_name} (${ZIP_VALIDATE_REASON:-integrity check failed}); it will be re-downloaded.${NC}"
                     return 1
                 fi
+                verified=$((verified + 1))
             done < <($JQ_CMD -r '.files.items[]? | (.filename // empty) | select(ascii_downcase | endswith(".zip"))' "$source_json" 2>/dev/null)
+            if [[ "$verified" -ne "$declared_zips" ]]; then
+                # The declared-archive list could not be enumerated completely
+                # (e.g. unreadable metadata): completeness cannot be verified,
+                # so the model is treated as incomplete.
+                echo -e "  ${YELLOW}[VERIFY] Could not verify all $declared_zips declared creator archive(s) (verified $verified); treating the model as incomplete.${NC}"
+                return 1
+            fi
 
             # A model delivered entirely as creator archives has no combined
             # zip to look for, so with all declared archives verified the
@@ -2234,7 +2243,7 @@ model_assets_already_archived() {
             # forever and re-downloads on every run.
             local total_declared=0
             total_declared=$($JQ_CMD -r '[.files.items[]?] | length' "$source_json" 2>/dev/null || printf '0')
-            if [[ "$declared_zips" -eq "$total_declared" ]]; then
+            if [[ "$total_declared" -gt 0 ]] && [[ "$declared_zips" -eq "$total_declared" ]]; then
                 return 0
             fi
         fi

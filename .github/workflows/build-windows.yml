@@ -30,6 +30,13 @@ jobs:
         shell: bash
         run: |
           set -e
+          # jq is a hard requirement of both pipeline scripts; the shell
+          # suites exercise jq-driven logic (metadata parsing, completeness
+          # verification), so install it before running them.
+          if ! command -v jq >/dev/null 2>&1; then
+            choco install jq -y --no-progress
+            echo "C:\ProgramData\chocolatey\bin" >> "$GITHUB_PATH"
+          fi
           # All suites run on Windows. POSIX-only tests skip themselves via
           # node:test skip metadata (visible as skipped in the TAP output,
           # never counted as passing):

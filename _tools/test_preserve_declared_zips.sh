@@ -12,7 +12,7 @@ resolve_step2_archive_tools >/dev/null || { echo "FAIL: resolve_step2_archive_to
 # unzip.exe on Windows hosts, native unzip on POSIX) instead of assuming one
 # is on PATH.
 UNZIP_BIN="$(resolve_unzip_executable)"
-JQ_CMD="$(command -v jq)" || { echo "FAIL: jq not on PATH" >&2; exit 1; }
+JQ_CMD="$(command -v jq)" || { echo "FAIL: jq not on PATH (Step 2 requires jq; install it in the CI environment)" >&2; exit 1; }
 PYTHON="$(command -v python3 || command -v python)" || { echo "FAIL: python not on PATH" >&2; exit 1; }
 FUNCS="$ROOT/step2-functions.sh"
 awk '/^TEST_MODE=false$/ { emit=1 } /^# Step 2 entry point$/ { exit } emit { print }'     "$SCRIPT_DIR/mmf_download_stl_files_enhanced.sh" > "$FUNCS" || { echo "FAIL: awk extraction of Step 2 functions" >&2; exit 1; }
