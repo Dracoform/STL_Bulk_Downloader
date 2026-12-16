@@ -29,8 +29,14 @@ function scratch(t, label) {
     return dir;
 }
 
+// Git Bash needs POSIX-style paths ("D:\a\b" -> "/d/a/b") on Windows.
+function toBashPath(p) {
+    if (process.platform !== "win32") return p;
+    return p.replace(/^([A-Za-z]):/, (_m, drive) => `/${drive.toLowerCase()}`).replace(/\\/g, "/");
+}
+
 function bash(args, options) {
-    return spawnSync(BASH, args, { encoding: "utf8", ...options });
+    return spawnSync(BASH, args.map(toBashPath), { encoding: "utf8", ...options });
 }
 
 const FIXTURE_ENV = {
