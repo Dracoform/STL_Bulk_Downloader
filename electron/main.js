@@ -32,12 +32,53 @@ const {
     clearMmfBrowserSession
 } = require("./mmf-auth");
 const { createSessionWork, waitForSessionDelay } = require("./session-work");
-const { resolveOwnCatalog, extractMmfCustomerProfile } = require("./mmf-catalog");
+const { resolveOwnCatalog, extractMmfCustomerProfile, createCatalogCache } = require("./mmf-catalog");
 const { CUSTOMER_PROFILE_URL, requestMmfJson, scopedCookieHeader } = require("./mmf-request-policy");
 
 const isWindows = process.platform === "win32";
 const isMac = process.platform === "darwin";
 const sessionOnly = process.env.MMF_SESSION_ONLY === "1";
+// Startup smoke (CI release gate): run the production main process and
+// report whether the application reaches its main window without uncaught
+// exceptions. Activated only through MMF_MAIN_STARTUP_SMOKE=1.
+const startupSmoke = process.env.MMF_MAIN_STARTUP_SMOKE === "1";
+const startupSmokeReportPath = process.env.MMF_STARTUP_SMOKE_REPORT || "";
+const startupSmokeReport = { ready: false, uncaughtException: null, unhandledRejection: null, rendererError: null };
+function writeStartupSmokeReport() {
+    if (!startupSmokeReportPath) return;
+    try {
+        fs.mkdirSync(path.dirname(startupSmokeReportPath), { recursive: true });
+        fs.writeFileSync(startupSmokeReportPath, JSON.stringify(startupSmokeReport));
+    } catch (_error) { /* the smoke harness also enforces a timeout */ }
+}
+if (startupSmoke) {
+    process.on("uncaughtException", (error) => {
+        startupSmokeReport.uncaughtException = String((error && error.message) || error);
+        writeStartupSmokeReport();
+        app.exit(1);
+    });
+    process.on("unhandledRejection", (error) => {
+        startupSmokeReport.unhandledRejection = String((error && error.message) || error);
+        writeStartupSmokeReport();
+    });
+    const smokeProfile = process.env.MMF_SMOKE_PROFILE;
+    if (smokeProfile) {
+        try {
+            fs.mkdirSync(smokeProfile, { recursive: true });
+            app.setPath("userData", smokeProfile);
+            app.setPath("cache", path.join(smokeProfile, "Cache"));
+            app.setPath("sessionData", path.join(smokeProfile, "SessionData"));
+        } catch (_error) { /* fall back to defaults */ }
+    }
+    setTimeout(() => {
+        if (!startupSmokeReport.ready) {
+            startupSmokeReport.uncaughtException = startupSmokeReport.uncaughtException
+                || "startup smoke timeout: the main window did not finish loading";
+            writeStartupSmokeReport();
+            app.exit(1);
+        }
+    }, 45000);
+}
 const APP_STORAGE_DIR = "MyMiniFactoryBulkDownloader";
 
 let mainWindow = null;
@@ -140,7 +181,9 @@ function configureStoragePaths() {
     }
 }
 
-configureStoragePaths();
+if (!startupSmoke) {
+    configureStoragePaths();
+}
 
 const SETTINGS_FILE_NAME = "desktop-settings.json";
 const CATEGORY_TAXONOMY_FILE_NAME = "categories-taxonomy.json";
@@ -2311,6 +2354,23 @@ function createMainWindow() {
     });
 
     protectDesktopNavigation(mainWindow.webContents);
+    if (startupSmoke) {
+        mainWindow.webContents.on("did-finish-load", () => {
+            startupSmokeReport.ready = true;
+            writeStartupSmokeReport();
+            setTimeout(() => app.exit(0), 250);
+        });
+        mainWindow.webContents.on("did-fail-load", (_event, code, description) => {
+            startupSmokeReport.rendererError = `did-fail-load ${code} ${description}`;
+            writeStartupSmokeReport();
+            app.exit(1);
+        });
+        mainWindow.webContents.on("console-message", (_event, level, message) => {
+            if (level >= 3 && !startupSmokeReport.rendererError) {
+                startupSmokeReport.rendererError = String(message).slice(0, 500);
+            }
+        });
+    }
     mainWindow.loadFile(desktopPage);
 }
 

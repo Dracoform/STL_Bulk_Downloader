@@ -207,3 +207,47 @@ test("a creator switch is blocked while a download is active or paused", () => {
     const reset = buildCreatorSelectionReset({ pipelineRunning: true });
     assert.equal(reset.blocked, true, "the reset description flags the blocked state");
 });
+test("creator-switching dependencies in main.js are all actually exported by their modules", () => {
+    // Alpha.24 regression: main.js called createCatalogCache() without
+    // importing it — every module-level test passed and the application
+    // crashed at startup. This guard re-checks the module surface the
+    // creator-switching feature depends on.
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const repository = path.resolve(__dirname, "..");
+
+    const mainSource = fs.readFileSync(path.join(repository, "electron", "main.js"), "utf8");
+    const catalogExports = Object.keys(require("../electron/mmf-catalog"));
+    for (const match of mainSource.matchAll(/require\("\.\/mmf-catalog"\)\)\.destructure?|const \{([^}]+)\} = require\("\.\/mmf-catalog"\)/g)) {
+        const names = (match[1] || "").split(",").map((name) => name.trim().split(" ")[0]).filter(Boolean);
+        for (const name of names) {
+            assert.ok(
+                catalogExports.includes(name),
+                `electron/main.js imports ${name} from mmf-catalog, but mmf-catalog does not export it`
+            );
+        }
+    }
+    assert.ok(
+        /const \{[^}]*createCatalogCache[^}]*\} = require\("\.\/mmf-catalog"\);/.test(mainSource),
+        "electron/main.js must import createCatalogCache from mmf-catalog"
+    );
+
+    // preload bridge: every renderer-called API must exist in preload.js
+    const preloadSource = fs.readFileSync(path.join(repository, "electron", "preload.js"), "utf8");
+    const appSource = fs.readFileSync(path.join(repository, "gui", "app.js"), "utf8");
+    for (const match of appSource.matchAll(/mmfDesktopApi\.(clearCatalogCache|resolveOwnModelIds)\b/g)) {
+        assert.ok(
+            preloadSource.includes(`${match[1]}:`),
+            `gui/app.js calls mmfDesktopApi.${match[1]}, but electron/preload.js does not expose it`
+        );
+    }
+
+    // the shared renderer module must exist and be loaded before app.js
+    assert.ok(fs.existsSync(path.join(repository, "gui", "creator-selection.js")), "gui/creator-selection.js must exist");
+    const html = fs.readFileSync(path.join(repository, "gui", "index.html"), "utf8");
+    assert.ok(
+        html.indexOf('<script src="creator-selection.js">') !== -1
+            && html.indexOf('<script src="creator-selection.js">') < html.indexOf('<script src="app.js">'),
+        "gui/index.html must load creator-selection.js before app.js"
+    );
+});

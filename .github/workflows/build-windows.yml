@@ -57,6 +57,42 @@ jobs:
       - name: Build Windows installer (NSIS x64, unsigned)
         run: npm run dist:win -- --publish never
 
+      - name: Startup smoke of the packaged application (mandatory release gate)
+        shell: bash
+        run: |
+          set -e
+          exe="dist/win-unpacked/Bulk Downloader.exe"
+          if [[ ! -f "$exe" ]]; then
+            echo "FAIL: packaged executable not found at $exe"
+            ls dist/win-unpacked || ls dist
+            exit 1
+          fi
+          report="$RUNNER_TEMP/startup-smoke-report.json"
+          rm -f "$report"
+          MMF_MAIN_STARTUP_SMOKE=1 \
+            MMF_STARTUP_SMOKE_REPORT="$report" \
+            MMF_SMOKE_PROFILE="$RUNNER_TEMP/startup-smoke-profile" \
+            "$exe" --disable-gpu &
+          app_pid=$!
+          for _ in $(seq 1 60); do
+            [[ -f "$report" ]] && break
+            sleep 1
+          done
+          if [[ ! -f "$report" ]]; then
+            echo "FAIL: the packaged application produced no startup smoke report"
+            kill "$app_pid" 2>/dev/null || true
+            exit 1
+          fi
+          node -e '
+            const report = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            if (!report.ready) { console.error("FAIL: the packaged application did not reach its main window:", JSON.stringify(report)); process.exit(1); }
+            if (report.uncaughtException) { console.error("FAIL: uncaught exception during packaged startup:", report.uncaughtException); process.exit(1); }
+            if (report.unhandledRejection) { console.error("FAIL: unhandled rejection during packaged startup:", report.unhandledRejection); process.exit(1); }
+            if (report.rendererError) { console.error("FAIL: main window failed to load:", report.rendererError); process.exit(1); }
+            console.log("Packaged application startup smoke passed: main window reached, no uncaught exceptions.");
+          ' "$report"
+          kill "$app_pid" 2>/dev/null || true
+
       - name: Generate SHA-256 checksums
         shell: pwsh
         run: |
