@@ -122,7 +122,7 @@ function resolveModelDir(modelsRoot, modelId, json) {
         if (dirBelongsToModel(modelDir, modelId) || !hasAnyModelStamp(modelDir)) {
             return claim(modelDir);
         }
-        return claim(`${creatorPath}/${modelName}_${modelId}`);
+        return claim(path.join(creatorPath, `${modelName}_${modelId}`));
     }
     const existing = findCiSibling(creatorPath, modelName);
     if (existing) {
@@ -130,7 +130,7 @@ function resolveModelDir(modelsRoot, modelId, json) {
         if (dirBelongsToModel(existingDir, modelId) || !hasAnyModelStamp(existingDir)) {
             return claim(existingDir);
         }
-        return claim(`${creatorPath}/${modelName}_${modelId}`);
+        return claim(path.join(creatorPath, `${modelName}_${modelId}`));
     }
     return claim(modelDir);
 }
