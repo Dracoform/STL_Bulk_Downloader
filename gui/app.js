@@ -29,6 +29,13 @@ const elements = {
     sessionStatus: document.getElementById("sessionStatus"),
     creatorFilterGroup: document.getElementById("creatorFilterGroup"),
     creatorIdFilterInput: document.getElementById("creatorIdFilterInput"),
+    browseCreatorsBtn: document.getElementById("browseCreatorsBtn"),
+    refreshCreatorsBtn: document.getElementById("refreshCreatorsBtn"),
+    creatorIndexStatus: document.getElementById("creatorIndexStatus"),
+    creatorSelector: document.getElementById("creatorSelector"),
+    creatorSearchInput: document.getElementById("creatorSearchInput"),
+    creatorOptionsList: document.getElementById("creatorOptionsList"),
+    selectedCreatorLabel: document.getElementById("selectedCreatorLabel"),
     manualRetryIdsInput: document.getElementById("manualRetryIdsInput"),
     loadManualIdsBtn: document.getElementById("loadManualIdsBtn"),
     categorySelectionList: document.getElementById("categorySelectionList"),
@@ -351,16 +358,193 @@ function normalizeCreatorIdFilterValue(value) {
     return String(value).trim();
 }
 
+// Browse Creators state. The user never handles numeric IDs: they search a
+// name, pick a creator, and the ID is resolved and carried internally.
+let creatorIndexState = { loaded: false, loading: false, complete: true, creators: [], warnings: [] };
+let selectedCreator = null;
+let creatorSearchText = "";
+
 function getCreatorIdFilter() {
-    return normalizeCreatorIdFilterValue(elements.creatorIdFilterInput ? elements.creatorIdFilterInput.value : "");
+    return selectedCreator ? normalizeCreatorIdFilterValue(selectedCreator.id) : "";
 }
 
 function setCreatorIdFilter(value) {
-    if (!elements.creatorIdFilterInput) {
+    // Legacy path (restoring a persisted numeric filter): resolve the name
+    // against the loaded index when available.
+    const id = normalizeCreatorIdFilterValue(value);
+    if (!id) {
+        selectedCreator = null;
+        renderSelectedCreatorLabel();
         return;
     }
+    const selection = window.MmfCreatorSelection;
+    const entry = selection && creatorIndexState.loaded
+        ? selection.findCreatorById(creatorIndexState.creators, id)
+        : null;
+    selectedCreator = entry
+        ? { id: entry.creatorId, name: entry.name }
+        : { id, name: `Creator ${id}` };
+    renderSelectedCreatorLabel();
+}
 
-    elements.creatorIdFilterInput.value = normalizeCreatorIdFilterValue(value);
+function creatorIndexStatusLabel() {
+    if (creatorIndexState.loading) {
+        return "Loading creators…";
+    }
+    if (!creatorIndexState.loaded) {
+        return "Creators not loaded yet — use Browse Creators.";
+    }
+    const count = creatorIndexState.creators.length.toLocaleString();
+    return creatorIndexState.complete
+        ? `${count} creator(s) found in your library.`
+        : `${count} creator(s) found — index incomplete, use Refresh Creators.`;
+}
+
+function renderCreatorIndexStatus() {
+    if (elements.creatorIndexStatus) {
+        elements.creatorIndexStatus.textContent = creatorIndexStatusLabel();
+    }
+    if (elements.browseCreatorsBtn) {
+        elements.browseCreatorsBtn.disabled = creatorIndexState.loading || !mmfDesktopApi || !mmfDesktopApi.browseCreators;
+    }
+    if (elements.refreshCreatorsBtn) {
+        elements.refreshCreatorsBtn.disabled = creatorIndexState.loading || !mmfDesktopApi || !mmfDesktopApi.browseCreators;
+    }
+}
+
+function renderSelectedCreatorLabel() {
+    if (elements.selectedCreatorLabel) {
+        elements.selectedCreatorLabel.textContent = selectedCreator
+            ? `Selected: ${selectedCreator.name} (loaded by ID, no lookup needed)`
+            : "";
+    }
+    const selection = window.MmfCreatorSelection;
+    if (elements.creatorOptionsList && selection) {
+        for (const row of elements.creatorOptionsList.querySelectorAll(".creator-option")) {
+            row.classList.toggle("selected", Boolean(selectedCreator && row.dataset.creatorId === String(selectedCreator.id)));
+        }
+    }
+}
+
+function renderCreatorOptions() {
+    const list = elements.creatorOptionsList;
+    const selection = window.MmfCreatorSelection;
+    if (!list || !selection) {
+        return;
+    }
+    const matches = selection.filterCreatorsByQuery(creatorIndexState.creators, creatorSearchText);
+    list.textContent = "";
+    for (const creator of matches.slice(0, 200)) {
+        const row = document.createElement("div");
+        row.className = "creator-option" + (selectedCreator && String(selectedCreator.id) === String(creator.creatorId) ? " selected" : "");
+        row.dataset.creatorId = String(creator.creatorId);
+        row.setAttribute("role", "option");
+        row.setAttribute("aria-selected", selectedCreator && String(selectedCreator.id) === String(creator.creatorId) ? "true" : "false");
+        const name = document.createElement("span");
+        name.className = "creator-name";
+        name.textContent = creator.name + (creator.username && creator.username !== creator.name ? ` (${creator.username})` : "");
+        const count = document.createElement("span");
+        count.className = "creator-count";
+        count.textContent = `${creator.modelCount.toLocaleString()} model(s)`;
+        row.append(name, count);
+        row.addEventListener("click", () => {
+            selectedCreator = { id: String(creator.creatorId), name: creator.name };
+            if (elements.creatorIdFilterInput) {
+                elements.creatorIdFilterInput.value = String(creator.creatorId);
+            }
+            renderSelectedCreatorLabel();
+            renderCreatorOptions();
+            refreshDashboard();
+            scheduleSettingsSave();
+            setStatus(`Creator selected: ${creator.name}. Use "Load my models" to load their models.`, "ok");
+        });
+        list.append(row);
+    }
+    if (matches.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "creator-option";
+        empty.textContent = creatorIndexState.loaded ? "No creators match your search." : "Load the creator index first.";
+        list.append(empty);
+    }
+}
+
+async function ensureCreatorIndex(options = {}) {
+    const refresh = Boolean(options && options.refresh);
+    if (!mmfDesktopApi || !mmfDesktopApi.browseCreators) {
+        setStatus("Browsing creators is available only in desktop mode.", "warn");
+        return false;
+    }
+    if (creatorIndexState.loading) {
+        return false;
+    }
+    if (creatorIndexState.loaded && !refresh) {
+        elements.creatorSelector && elements.creatorSelector.classList.remove("hidden");
+        renderCreatorOptions();
+        renderCreatorIndexStatus();
+        return true;
+    }
+
+    creatorIndexState.loading = true;
+    renderCreatorIndexStatus();
+    if (elements.creatorSelector) {
+        elements.creatorSelector.classList.toggle("hidden", !creatorIndexState.loaded);
+    }
+    setStatus(refresh ? "Refreshing the creator index…" : "Loading the creator index from your library…", "neutral");
+
+    let unsubscribeCatalogProgress = null;
+    if (mmfDesktopApi.onCatalogProgress) {
+        unsubscribeCatalogProgress = mmfDesktopApi.onCatalogProgress((payload) => {
+            if (payload && payload.message) {
+                setStatus(payload.message, "neutral");
+            }
+        });
+    }
+
+    try {
+        const revision = managedSession.revision;
+        const response = await mmfDesktopApi.browseCreators({ sessionRevision: revision, refresh });
+        if (response?.credentialStatus && response.credentialStatus.revision >= (managedSession.revision ?? 0)) {
+            applyCredentialStatus(response.credentialStatus);
+        }
+        if (response?.ok && managedSession.revision !== revision) return false;
+        if (!response || !response.ok) {
+            setStatus(response && response.message ? response.message : "Could not load the creator index.", "bad");
+            creatorIndexState.complete = false;
+            return false;
+        }
+        creatorIndexState = {
+            loaded: true,
+            loading: false,
+            complete: response.complete !== false && !response.cachedIncomplete,
+            creators: Array.isArray(response.creators) ? response.creators : [],
+            warnings: Array.isArray(response.warnings) ? response.warnings : []
+        };
+        if (selectedCreator) {
+            const entry = window.MmfCreatorSelection
+                ? window.MmfCreatorSelection.findCreatorById(creatorIndexState.creators, selectedCreator.id)
+                : null;
+            if (entry) selectedCreator = { id: entry.creatorId, name: entry.name };
+        }
+        elements.creatorSelector && elements.creatorSelector.classList.remove("hidden");
+        renderCreatorOptions();
+        renderSelectedCreatorLabel();
+        const count = creatorIndexState.creators.length.toLocaleString();
+        const completeness = creatorIndexState.complete
+            ? "Creator index fully loaded."
+            : "Creator index is INCOMPLETE — some library pages failed; use Refresh Creators to retry.";
+        setStatus(`Found ${count} creator(s) in your library. ${completeness}`, creatorIndexState.complete ? "ok" : "warn");
+        return true;
+    } catch (error) {
+        setStatus(`Loading the creator index failed: ${String(error?.message || error)}`, "bad");
+        creatorIndexState.complete = false;
+        return false;
+    } finally {
+        creatorIndexState.loading = false;
+        renderCreatorIndexStatus();
+        if (typeof unsubscribeCatalogProgress === "function") {
+            unsubscribeCatalogProgress();
+        }
+    }
 }
 
 function updateCreatorFilterVisibility() {
@@ -2333,6 +2517,7 @@ function getSettingsSnapshot() {
         maxNameLength: elements.maxLengthInput.value,
         catalogLoadMode: getCatalogLoadMode(),
         catalogCreatorIdFilter: getCreatorIdFilter(),
+        catalogCreatorName: selectedCreator ? selectedCreator.name : "",
         manualRetryIdsText: elements.manualRetryIdsInput
             ? elements.manualRetryIdsInput.value
             : "",
@@ -2428,6 +2613,14 @@ function applySettingsToForm(settings) {
     } else if (typeof settings.creatorIdFilter === "string") {
         setCreatorIdFilter(settings.creatorIdFilter);
     }
+    if (selectedCreator && typeof settings.catalogCreatorName === "string" && settings.catalogCreatorName
+        && selectedCreator.name.startsWith("Creator ")) {
+        selectedCreator = { id: selectedCreator.id, name: settings.catalogCreatorName };
+    }
+    if (elements.creatorIdFilterInput && selectedCreator) {
+        elements.creatorIdFilterInput.value = String(selectedCreator.id);
+    }
+    renderSelectedCreatorLabel();
 
     if (elements.manualRetryIdsInput) {
         elements.manualRetryIdsInput.value = typeof settings.manualRetryIdsText === "string"
@@ -2760,8 +2953,10 @@ async function autoLoadOwnModelIds(options = {}) {
     const creatorIdFilter = getCreatorIdFilter();
 
     if (catalogLoadMode === "creator" && !creatorIdFilter) {
-        setStatus("Creator filter mode requires a creator ID.", "bad");
-        if (elements.creatorIdFilterInput) {
+        setStatus("Select a creator first — use Browse Creators to pick one by name.", "bad");
+        if (elements.browseCreatorsBtn) {
+            elements.browseCreatorsBtn.focus();
+        } else if (elements.creatorIdFilterInput) {
             elements.creatorIdFilterInput.focus();
         }
         return;
@@ -4639,8 +4834,19 @@ if (elements.clearCatalogBtn) {
             })
             : null;
 
-        // Creator selection and filter fields.
-        setCreatorIdFilter("");
+        // Creator selection and filter fields. The creator INDEX is kept:
+        // clearing a selection must not invalidate it, so switching to
+        // another creator needs no new library retrieval.
+        selectedCreator = null;
+        creatorSearchText = "";
+        if (elements.creatorSearchInput) {
+            elements.creatorSearchInput.value = "";
+        }
+        if (elements.selectedCreatorLabel) {
+            elements.selectedCreatorLabel.textContent = "";
+        }
+        renderCreatorOptions();
+        renderCreatorIndexStatus();
         modelSearchQuery = "";
         if (elements.modelSearchInput) {
             elements.modelSearchInput.value = "";
@@ -4654,14 +4860,6 @@ if (elements.clearCatalogBtn) {
         activeBatchPlan = null;
         resetPipelineProgressUi();
 
-        // Forget the cached catalog so the next load is deliberate; the
-        // authenticated session, workspace and settings are untouched.
-        if (mmfDesktopApi && mmfDesktopApi.clearCatalogCache) {
-            try {
-                await mmfDesktopApi.clearCatalogCache();
-            } catch (_error) { /* clearing the cache must never block the reset */ }
-        }
-
         updateCreatorFilterVisibility();
         updateBatchStatusUi();
         renderModelIdList();
@@ -4669,7 +4867,7 @@ if (elements.clearCatalogBtn) {
         scheduleSettingsSave();
 
         setStatus(
-            "Creator selection cleared. Load another creator — the session, workspace, settings and downloaded files are preserved.",
+            "Creator selection cleared. The creator index, session, workspace, settings and downloaded files are preserved — pick another creator.",
             "ok"
         );
     });
@@ -4983,6 +5181,21 @@ if (elements.creatorIdFilterInput) {
             refreshDashboard();
             scheduleSettingsSave();
         });
+    });
+}
+
+if (elements.browseCreatorsBtn) {
+    elements.browseCreatorsBtn.addEventListener("click", () => ensureCreatorIndex());
+}
+
+if (elements.refreshCreatorsBtn) {
+    elements.refreshCreatorsBtn.addEventListener("click", () => ensureCreatorIndex({ refresh: true }));
+}
+
+if (elements.creatorSearchInput) {
+    elements.creatorSearchInput.addEventListener("input", () => {
+        creatorSearchText = elements.creatorSearchInput.value;
+        renderCreatorOptions();
     });
 }
 

@@ -1460,3 +1460,23 @@ details.panel[open] > summary {
     justify-content: flex-end;
     margin-top: 1rem;
 }
+
+
+/* Creator selector */
+.creator-options {
+    max-height: 14rem;
+    overflow-y: auto;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 8px;
+    margin-top: 0.4rem;
+}
+.creator-option {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.4rem 0.6rem;
+    cursor: pointer;
+}
+.creator-option:hover { background: rgba(255, 255, 255, 0.08); }
+.creator-option.selected { background: rgba(80, 160, 255, 0.25); }
+.creator-option .creator-count { opacity: 0.75; white-space: nowrap; }

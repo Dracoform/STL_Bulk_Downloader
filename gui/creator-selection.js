@@ -68,7 +68,37 @@
         };
     }
 
-    const api = { CLEARED_FIELDS, PRESERVED, creatorSwitchBlocked, buildCreatorSelectionReset };
+    // Case-insensitive partial-name search over the creator index. Preserves
+    // the index's alphabetical order; an empty query returns everything.
+    function filterCreatorsByQuery(creators, query) {
+        const needle = String(query || "").trim().toLowerCase();
+        const source = Array.isArray(creators) ? creators : [];
+        if (!needle) return source.slice();
+        return source.filter((creator) => {
+            if (!creator) return false;
+            const name = String(creator.name || "").toLowerCase();
+            const username = String(creator.username || "").toLowerCase();
+            const id = String(creator.creatorId || "");
+            return name.includes(needle) || username.includes(needle) || id.includes(needle);
+        });
+    }
+
+    // Resolve a creator entry by ID (used to restore a persisted selection
+    // against the loaded index).
+    function findCreatorById(creators, creatorId) {
+        const wanted = String(creatorId || "").trim();
+        const source = Array.isArray(creators) ? creators : [];
+        return source.find((creator) => creator && String(creator.creatorId) === wanted) || null;
+    }
+
+    const api = {
+        CLEARED_FIELDS,
+        PRESERVED,
+        creatorSwitchBlocked,
+        buildCreatorSelectionReset,
+        filterCreatorsByQuery,
+        findCreatorById
+    };
 
     if (typeof module !== "undefined" && module.exports) {
         module.exports = api;

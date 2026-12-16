@@ -161,8 +161,19 @@
             </fieldset>
 
             <div id="creatorFilterGroup" class="creator-filter-group hidden">
-                <label for="creatorIdFilterInput">Creator ID</label>
-                <input id="creatorIdFilterInput" type="text" placeholder="e.g. 123456">
+                <div class="button-row">
+                    <button id="browseCreatorsBtn" type="button" class="btn btn-secondary">Browse Creators</button>
+                    <button id="refreshCreatorsBtn" type="button" class="btn btn-secondary btn-inline">Refresh Creators</button>
+                    <span id="creatorIndexStatus" class="hint"></span>
+                </div>
+                <div id="creatorSelector" class="hidden">
+                    <label for="creatorSearchInput">Search creators</label>
+                    <input id="creatorSearchInput" type="text" placeholder="Type part of a creator name…"
+                           autocomplete="off" aria-controls="creatorOptionsList">
+                    <div id="creatorOptionsList" class="creator-options" role="listbox" aria-label="Creators in your library"></div>
+                    <p id="selectedCreatorLabel" class="hint"></p>
+                </div>
+                <input id="creatorIdFilterInput" type="hidden">
             </div>
 
             <div class="button-row">

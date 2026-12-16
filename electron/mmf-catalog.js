@@ -551,6 +551,70 @@ async function fetchAllStoreProducts(requestJson, username, cookie, sleep, pageD
 }
 
 
+
+// Build the Browse-Creators index from an authenticated library catalog.
+// Pure function over catalog items: creators are deduplicated by their
+// numeric MMF creator ID, model counts come from the deduplicated owned
+// models, names fall back to the username, and the list is sorted
+// alphabetically (case-insensitive, ties by numeric ID).
+function extractCreatorIndex(items) {
+    const byCreatorId = new Map();
+    for (const item of Array.isArray(items) ? items : []) {
+        if (!item || typeof item !== "object") continue;
+        const creatorId = String(item.creatorId === undefined || item.creatorId === null ? "" : item.creatorId).trim();
+        if (!/^\d+$/.test(creatorId)) {
+            // A row without a usable creator ID cannot be selected; skip it
+            // rather than inventing an identity.
+            continue;
+        }
+        const name = String(item.creatorName || "").trim();
+        const username = String(item.creatorUsername || "").trim();
+        const existing = byCreatorId.get(creatorId);
+        if (existing) {
+            existing.modelCount += 1;
+            if (!existing.name && name) existing.name = name;
+            if (!existing.username && username) existing.username = username;
+        } else {
+            byCreatorId.set(creatorId, {
+                creatorId,
+                name: name || username || `Creator ${creatorId}`,
+                username,
+                modelCount: 1
+            });
+        }
+    }
+    return [...byCreatorId.values()].sort((a, b) =>
+        a.name.localeCompare(b.name, undefined, { sensitivity: "base" })
+        || (Number(a.creatorId) - Number(b.creatorId))
+    );
+}
+
+// Browse Creators reuses the existing authenticated catalog retrieval
+// (account verification, paginated data-library feed, progress events) —
+// no new endpoints. The whole owned library is required once to discover
+// the creators; completeness is reported honestly from the retrieval
+// warnings so a partially loaded index is never presented as complete.
+async function resolveCreatorIndex(options = {}) {
+    const result = await resolveOwnCatalog({
+        ...options,
+        catalogLoadMode: "library",
+        creatorIdFilter: ""
+    });
+    if (!result || !result.ok) {
+        return result;
+    }
+    return {
+        ok: true,
+        mmfId: result.mmfId,
+        username: result.username,
+        creators: extractCreatorIndex(result.items),
+        complete: (result.warnings || []).length === 0,
+        warnings: result.warnings || [],
+        libraryRawCount: result.libraryRawCount || 0,
+        sourcesUsed: result.sourcesUsed || []
+    };
+}
+
 // Session-scoped catalog result cache. Loading a large catalog is expensive;
 // switching back to a previously loaded creator within the same
 // authenticated session must not re-fetch the whole library. Entries are
@@ -731,6 +795,8 @@ async function resolveOwnCatalog({
 module.exports = {
     resolveOwnCatalog,
     createCatalogCache,
+    extractCreatorIndex,
+    resolveCreatorIndex,
     extractMmfCustomerProfile,
     normalizeCatalogLoadMode,
     CATALOG_LOAD_MODES

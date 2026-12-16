@@ -32,7 +32,7 @@ const {
     clearMmfBrowserSession
 } = require("./mmf-auth");
 const { createSessionWork, waitForSessionDelay } = require("./session-work");
-const { resolveOwnCatalog, extractMmfCustomerProfile, createCatalogCache } = require("./mmf-catalog");
+const { resolveOwnCatalog, extractMmfCustomerProfile, createCatalogCache, resolveCreatorIndex } = require("./mmf-catalog");
 const { CUSTOMER_PROFILE_URL, requestMmfJson, scopedCookieHeader } = require("./mmf-request-policy");
 
 const isWindows = process.platform === "win32";
@@ -2515,6 +2515,76 @@ handleDesktopIpc("desktop:change-credential-storage", async (_event, action) => 
         invalidateSessionWork();
     }
     return { ...result, credentialStatus: currentCredentialStatus() };
+});
+
+// Browse Creators: discover the creators represented in the user's owned
+// library using the existing authenticated catalog retrieval. The index is
+// cached per session generation; Refresh Creators bypasses the cache. The
+// index survives creator-selection resets — clearing a selection never
+// invalidates the creator index or the session.
+async function browseCreators(rawConfig, signal) {
+    const config = rawConfig && typeof rawConfig === "object" ? rawConfig : {};
+    const revision = config.sessionRevision;
+    if (staleSession(revision) || sessionBlockedReason()) {
+        return { ok: false, message: "The active session changed. Retry from the current account." };
+    }
+    const saved = loadSettingsFromDisk();
+    const cookie = scopedCookieHeader(saved.cookie);
+    const medusaJwt = normalizeMedusaJwt(saved.medusaJwt);
+    const medusaPublishableKey = normalizePublishableKey(saved.medusaPublishableKey);
+    if (!cookie) {
+        return { ok: false, message: "Cookie is required. Sign in to MMF or paste PHPSESSID and cf_clearance first." };
+    }
+    if (!medusaJwt) {
+        return { ok: false, message: "Medusa JWT is required. Sign in to MMF or paste medusa_auth_token first." };
+    }
+    if (!medusaPublishableKey) {
+        return { ok: false, message: "x-publishable-api-key is required. Open your MMF profile once after sign-in, or paste the pk_ key." };
+    }
+
+    const refresh = config.refresh === true;
+    const cacheKey = catalogCache.key({
+        sessionRevision: revision,
+        catalogLoadMode: "creators",
+        // Refresh bypasses the cache with a one-shot nonce key.
+        creatorIdFilter: refresh ? `refresh-${Date.now()}` : ""
+    });
+    if (!refresh) {
+        const cached = catalogCache.get(cacheKey);
+        if (cached) return { ...cached, cached: true };
+    }
+
+    try {
+        const result = await resolveCreatorIndex({
+            requestJson: (url, options) => requestJson(url, options, signal),
+            sleep: (ms) => waitForSessionDelay(signal, ms, setTimeout, clearTimeout),
+            checkAccount: (response) => {
+                signal.throwIfAborted();
+                return authorizeShopResponse(response);
+            },
+            cookie,
+            medusaJwt,
+            medusaPublishableKey,
+            rateLimits: RATE_LIMITS,
+            onProgress: (payload) => {
+                if (!staleSession(revision)) emitRendererEvent("catalog:progress", payload);
+            }
+        });
+        if (staleSession(revision)) {
+            return { ok: false, message: "The active session changed. Previous results were discarded." };
+        }
+        if (result && result.ok) {
+            catalogCache.set(cacheKey, result);
+        }
+        return result;
+    } catch (_error) {
+        return { ok: false, message: "Could not load the creator index." };
+    }
+}
+
+handleDesktopIpc("desktop:browse-creators", async (_event, payload) => {
+    const result = await sessionWork.run((signal) => browseCreators(payload, signal));
+    return result;
 });
 
 handleDesktopIpc("desktop:clear-catalog-cache", async () => {
