@@ -2,7 +2,7 @@ const https = require("node:https");
 const fs = require("node:fs");
 const { Transform } = require("node:stream");
 const { pipeline } = require("node:stream/promises");
-const { classifyDownload, scopedCookieHeader } = require("./mmf-request-policy");
+const { classifyDownload, scopedCookieHeader, describeRawUrl, normalizeAssetUrl } = require("./mmf-request-policy");
 const { publicLookup } = require("./mmf-public-network");
 const { scrubMetadata } = require("./mmf-metadata");
 const { rootCertificates } = require("node:tls");
@@ -121,6 +121,23 @@ function classifyDisposition(header) {
 }
 
 async function download({ purpose, url, output, accept, cookie, asset, signal }, request = makeRequest) {
+    // Cached-metadata healing at the transfer boundary: raw metadata URLs may
+    // be scheme-less ("www.myminifactory.com/…", "download/…") or relative.
+    // Resolve them per RFC 3986 against the first-party origin before any
+    // classification; keep the structural facts for sanitized diagnostics.
+    const urlFacts = describeRawUrl(url);
+    const resolvedUrl = normalizeAssetUrl(url);
+    if (!resolvedUrl) {
+        const error = policyError("unapproved-destination", "initial", 0, {
+            scheme: "unknown", hostname: "unparseable", port: "unknown", pathType: `raw-${urlFacts.shape}`
+        });
+        console.error(`[MMF] URL lifecycle diagnostics: present=${urlFacts.present} isString=${urlFacts.isString} empty=${urlFacts.empty} shape=${urlFacts.shape} hasQuery=${urlFacts.hasQuery} length=${urlFacts.length} normalizedParseable=false stage=download-entry`);
+        throw error;
+    }
+    if (urlFacts.shape !== "absolute-https") {
+        console.error(`[MMF] URL lifecycle diagnostics: shape=${urlFacts.shape} normalizedParseable=true stage=download-entry (resolved against the first-party origin)`);
+    }
+    url = resolvedUrl;
     const accountCookie = scopedCookieHeader(cookie);
     let source = "initial";
     let visitedExternal = false;

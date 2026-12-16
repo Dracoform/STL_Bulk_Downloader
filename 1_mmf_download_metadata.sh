@@ -403,6 +403,9 @@ fi
 
 current=0
 METADATA_REPAIRED=0
+METADATA_REPAIRED_ATTEMPTS=0
+METADATA_REPAIR_FAILED=0
+METADATA_REPAIR_PENDING=0
 
 echo -e "${BLUE}Starting download of $total model metadata files...${NC}"
 emit_progress_event "{\"step\":\"metadata\",\"event\":\"start\",\"total\":$total}"
@@ -443,7 +446,8 @@ while read -r id; do
             if [[ "$damaged_routes" -gt 0 ]]; then
                 echo -e "${YELLOW}[$current/$total] Cached metadata for model $id contains $damaged_routes unusable Creator-ZIP route(s). Refreshing metadata for this model (existing assets are preserved).${NC}"
                 rm -f "$final_file"
-                METADATA_REPAIRED=$((METADATA_REPAIRED + 1))
+                METADATA_REPAIRED_ATTEMPTS=$((METADATA_REPAIRED_ATTEMPTS + 1))
+                METADATA_REPAIR_PENDING=1
             else
             if ! sanitize_metadata_file "$final_file" "$final_file"; then
                 echo "[MMF] Download incomplete: existing metadata could not be sanitized." >&2
@@ -510,6 +514,24 @@ while read -r id; do
         abort_no_space "saving metadata file for model $id"
     else
         rm -f "$tmp_file"
+        # A successful refresh is only a successful REPAIR if the replacement
+        # actually carries usable Creator-ZIP routes. Report the structural
+        # facts otherwise — never claim a repair that did not happen.
+        repaired_routes=$($JQ_CMD -r '[.files.items[]? | select(((.filename // "") | ascii_downcase) | endswith(".zip")) | select((.download_url // "") | test("download/[0-9]+[?]downloadfile=|^\\\\[URL redacted\\\\]$|^/|^$"))] | length' "$final_file" 2>/dev/null)
+        if ! [[ "$repaired_routes" =~ ^[0-9]+$ ]]; then
+            repaired_routes=0
+        fi
+        if [[ "${METADATA_REPAIR_PENDING:-0}" -eq 1 ]]; then
+            METADATA_REPAIR_PENDING=0
+            if [[ "$repaired_routes" -eq 0 ]]; then
+                METADATA_REPAIRED=$((METADATA_REPAIRED + 1))
+                echo -e "${GREEN}[META] Model $id: refreshed metadata carries usable Creator-ZIP routes; repair complete.${NC}"
+            else
+                METADATA_REPAIR_FAILED=$((METADATA_REPAIR_FAILED + 1))
+                zip_shape=$($JQ_CMD -r '[.files.items[]? | select(((.filename // "") | ascii_downcase) | endswith(".zip")) | {present: (.download_url != null), isString: ((.download_url // "") | type == "string"), empty: (((.download_url // "") | length) == 0), hasQuery: ((.download_url // "") | contains("?")), length: ((.download_url // "") | length)}] | .[0] | tostring' "$final_file" 2>/dev/null)
+                echo -e "${YELLOW}[META] Model $id: fresh metadata STILL contains unusable Creator-ZIP route(s) (${repaired_routes}). Structural facts: ${zip_shape:-unknown}. A browser trace of the actual download is required to establish the correct route.${NC}"
+            fi
+        fi
         echo -e "${GREEN}Successfully downloaded metadata for model $id${NC}"
         CLOUDFLARE_COOLDOWN_STAGE=0
         APP_THROTTLE_STAGE=0
@@ -529,7 +551,11 @@ echo ""
 echo -e "${GREEN}Metadata download complete!${NC}"
 echo "Downloaded files are in: $DOWNLOAD_ROOT"
 echo "Total JSON files: $(ls -1 model_*.json 2>/dev/null | wc -l)"
-echo "Metadata refreshed (repaired Creator-ZIP routes): $METADATA_REPAIRED"
+echo "Metadata refresh attempts (damaged Creator-ZIP routes): $METADATA_REPAIRED_ATTEMPTS"
+echo "Metadata repairs completed (replacement validated): $METADATA_REPAIRED"
+if [[ "$METADATA_REPAIR_FAILED" -gt 0 ]]; then
+echo "Metadata repairs that did NOT yield usable routes: $METADATA_REPAIR_FAILED (see [META] lines above)"
+fi
 echo ""
 echo -e "${BLUE}Next step: Use the STL downloader script to get actual 3D files${NC}"
 

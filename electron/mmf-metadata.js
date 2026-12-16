@@ -1,4 +1,4 @@
-const { classifyDownload } = require("./mmf-request-policy");
+const { classifyDownload, normalizeAssetUrl } = require("./mmf-request-policy");
 
 const SENSITIVE_KEY = /^(?:cookie|set[-_]?cookie|phpsessid|cf_clearance|authorization|proxy[-_]?authorization|x[-_]?publishable[-_]?api[-_]?key|medusa[-_]?(?:jwt|auth[-_]?token|publishable[-_]?key)|(?:access|refresh)[-_]?token|sig(?:nature)?)$/i;
 const URL_TEXT = /https?:\/\/[^\s"<>]+/gi;
@@ -19,7 +19,15 @@ function scrubText(text, secrets) {
         text = text.split(secret).join("[redacted]");
     }
     return text.replace(URL_TEXT, (url) => {
-        if (/^https:\/\/dlcc\.myminifactory\.com(?:\/|$)/i.test(url)) return "[URL redacted]";
+        // MMF-controlled asset hosts keep their full URL (query included)
+        // unless it carries a signature-style token: signed asset links stay
+        // runtime-only and are never written to stored metadata. Third-party
+        // URLs, encoded/nested credential patterns and secrets are redacted.
+        if (/^https:\/\/([a-z0-9-]+\.)*myminifactory\.com\//i.test(url)
+            && !/[?&](?:sig(?:nature)?|exp|token|x-amz-signature|access_token)(?:=|%)/i.test(url)
+            && !/(https?%3a%2f%2f|https?:\/\/.*https?:\/\/)/i.test(url)) {
+            return url;
+        }
         if (!url.includes("?")) return url;
         try {
             const route = classifyDownload("file", url);
@@ -48,20 +56,16 @@ function scrubMetadata(value, credentials, { downloadRoutes = false } = {}) {
             if (typeof item?.filename !== "string" || !item.filename || EMBEDDED_CREDENTIAL.test(item.filename)
                 || scrubText(item.filename, secrets) !== item.filename) return;
             if (typeof item.download_url !== "string" || !item.download_url) return;
-            // Resolve relative metadata URLs against the first-party origin:
-            // MMF delivers some creator-supplied ZIP routes as host-relative
-            // paths, which are unusable and undiagnosable when left relative.
-            let resolved = item.download_url;
-            if (/^\/(?!\/)/.test(resolved)) {
-                resolved = `https://www.myminifactory.com${resolved}`;
-            }
+            // Resolve the raw reference (absolute, scheme-relative,
+            // host-relative, bare-host or path-relative — MMF delivers some
+            // creator-ZIP routes without a scheme) per RFC 3986 against the
+            // first-party origin.
+            const resolved = normalizeAssetUrl(item.download_url);
+            if (!resolved) return;
             if (/\.zip$/i.test(item.filename)) {
                 // Creator-supplied ZIPs keep their original asset route: the
                 // canonical per-file query route serves raw STL/LYS files but
-                // returns an HTML page for ZIP payloads (verified live). The
-                // original URL is kept in full — the account cookies only
-                // ever travel to the first-party origin, and the destination
-                // policy still classifies every transfer at request time.
+                // returns an HTML page for ZIP payloads (verified live).
                 result.files.items[index].download_url = resolved;
             } else {
                 // Raw STL/LYS files transfer through the canonical per-file

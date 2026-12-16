@@ -129,6 +129,67 @@ function safeUrl(rawUrl) {
     }
 }
 
+// Structural, value-free facts about a raw metadata URL field. Never exposes
+// the URL itself, query values, credentials or signed tokens.
+function describeRawUrl(rawUrl) {
+    const facts = {
+        present: rawUrl !== null && rawUrl !== undefined,
+        isString: typeof rawUrl === "string"
+    };
+    if (!facts.present) {
+        facts.empty = true;
+        facts.shape = "empty";
+        return facts;
+    }
+    const value = typeof rawUrl === "string" ? rawUrl.trim() : "";
+    facts.empty = value.length === 0;
+    if (!facts.isString) {
+        facts.shape = "not-a-string";
+        return facts;
+    }
+    if (facts.empty) {
+        facts.shape = "empty";
+        return facts;
+    }
+    facts.hasQuery = value.includes("?");
+    facts.length = value.length;
+    if (/^https:\/\//i.test(value)) facts.shape = "absolute-https";
+    else if (/^\/\//.test(value)) facts.shape = "scheme-relative";
+    else if (/^\//.test(value)) facts.shape = "host-absolute";
+    else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) facts.shape = "absolute-other-scheme";
+    else if (/^[a-z0-9.-]+\.[a-z]{2,}(\/|$|\?)/i.test(value)) facts.shape = "bare-host";
+    else facts.shape = "path-relative";
+    const normalized = normalizeAssetUrl(value);
+    facts.normalizedParseable = Boolean(normalized);
+    return facts;
+}
+
+// Resolves a raw metadata URL reference into an absolute HTTPS URL, per
+// RFC 3986 reference resolution against the first-party origin. MMF delivers
+// some creator-ZIP routes without a scheme ("www.myminifactory.com/…",
+// "download/…") — those are unusable and undiagnosable unless resolved here.
+// No endpoint is invented: only the reference base is applied. Returns null
+// when the value cannot be resolved into a parseable URL.
+function normalizeAssetUrl(rawUrl) {
+    if (typeof rawUrl !== "string") return null;
+    let value = rawUrl.trim();
+    if (!value) return null;
+    // Redaction/invalidity sentinels are NOT URLs: normalizing them into
+    // plausible first-party routes would mask the fact that the real route
+    // was lost or damaged upstream.
+    if (/^(?:\[URL redacted\]|invalid-url)$/i.test(value)) return null;
+    if (/^\/\//.test(value)) value = `https:${value}`;
+    else if (/^\//.test(value)) value = `https://www.myminifactory.com${value}`;
+    else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+        if (/^[a-z0-9.-]+\.myminifactory\.com(\/|$|\?)/i.test(value)) {
+            value = `https://${value}`;
+        } else {
+            value = `https://www.myminifactory.com/${value.replace(/^\/+/, "")}`;
+        }
+    }
+    return safeUrl(value) ? value : null;
+}
+
 function blockedDestination(rawUrl) {
     const error = destinationBlocked();
     const parsed = rawUrl instanceof URL ? rawUrl : safeUrl(rawUrl);
@@ -194,4 +255,4 @@ function classifyDownload(purpose, rawUrl) {
     throw blockedDestination(url);
 }
 
-module.exports = { CUSTOMER_PROFILE_URL, OBJECT_PREVIEWS_URL, requestMmfJson, classifyDownload, scopedCookieHeader, SESSION_COOKIE_NAMES, destinationSummary };
+module.exports = { CUSTOMER_PROFILE_URL, OBJECT_PREVIEWS_URL, requestMmfJson, classifyDownload, scopedCookieHeader, SESSION_COOKIE_NAMES, destinationSummary, describeRawUrl, normalizeAssetUrl };

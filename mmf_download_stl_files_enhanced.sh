@@ -2590,7 +2590,6 @@ download_model_images() {
         fi
 
         image_index=$((image_index + 1))
-        total_downloads=$((total_downloads + 1))
 
         local url_without_query="${image_url%%\?*}"
         local original_name
@@ -2631,6 +2630,7 @@ download_model_images() {
         local output_path
         output_path=$(unique_output_path "$images_dir" "$target_name")
 
+        total_downloads=$((total_downloads + 1))
         echo -e "  ${YELLOW}Downloading image $image_index${NC}"
 
         local app_throttle_attempts=0
@@ -3318,7 +3318,8 @@ stale_metadata_notes=0
 models_blocked_by_policy=0
 blocked_model_ids=""
 compact_json_written=0
-zip_created=0
+zip_created_local=0
+zip_reused_local=0
 models_zip_skipped=0
 models_with_zero_files=0
 models_without_file_downloads=0
@@ -3750,10 +3751,10 @@ for json_file in "${model_json_files[@]}"; do
 
     # Compress only model root files to a zip archive; images stay in model_<id>/images
     if [[ "$model_assets_complete" -eq 1 ]]; then
-        zip_created=$((zip_created + 1))
+        zip_reused_local=$((zip_reused_local + 1))
         emit_asset_progress_unit "$model_id" "zip" "skipped"
     elif compress_non_json_assets "$model_dir" "$json_file" "$model_id"; then
-        zip_created=$((zip_created + 1))
+        zip_created_local=$((zip_created_local + 1))
         emit_asset_progress_unit "$model_id" "zip" "created"
     else
         emit_asset_progress_unit "$model_id" "zip" "failed"
@@ -3826,7 +3827,10 @@ if [[ "$models_zip_skipped" -gt 0 ]]; then
     echo -e "${GREEN}Models skipped (assets ZIP already present): $models_zip_skipped${NC}"
 fi
 echo -e "${GREEN}Compact JSON files written: $compact_json_written${NC}"
-echo -e "${GREEN}ZIP archives created: $zip_created${NC}"
+echo -e "${GREEN}Archives created locally from downloaded files: $zip_created_local${NC}"
+if [[ "$zip_reused_local" -gt 0 ]]; then
+    echo -e "${CYAN}Archives reused (model already complete, zipped locally): $zip_reused_local${NC}"
+fi
 echo -e "${BLUE}Output structure: stl_files/<id>_<model_name>/model_<id>.json + <model_name>.zip + images/${NC}"
 echo ""
 

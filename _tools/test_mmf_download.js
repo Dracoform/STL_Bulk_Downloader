@@ -9,7 +9,7 @@ const path = require("node:path");
 const { Readable } = require("node:stream");
 const { download, validateStlStructure } = require("../electron/mmf-download");
 const { scrubMetadata } = require("../electron/mmf-metadata");
-const { classifyDownload } = require("../electron/mmf-request-policy");
+const { classifyDownload, describeRawUrl, normalizeAssetUrl } = require("../electron/mmf-request-policy");
 const { publicLookup } = require("../electron/mmf-public-network");
 
 // Resolve Bash the way the application does (Git Bash on Windows, native Bash
@@ -234,6 +234,63 @@ test("creator-supplied ZIP downloads keep their original route; raw files use th
     const cdnRoute = classifyDownload("file", multiZip.files.items[1].download_url);
     assert.equal(cdnRoute.label, "mmf-asset-cdn");
     assert.equal(cdnRoute.cookie, false);
+});
+
+test("scheme-less creator-ZIP routes are resolved per RFC 3986 and diagnosed structurally", () => {
+    // Live evidence: fresh MMF metadata delivers creator-ZIP routes without a
+    // scheme ("www.myminifactory.com/…", "download/…"); WHATWG URL parsing
+    // tolerates spaces/quotes/unicode but rejects scheme-less references.
+    for (const [raw, expected] of [
+        ["download/221153/Northem_FemaleReaper.zip", "https://www.myminifactory.com/download/221153/Northem_FemaleReaper.zip"],
+        ["www.myminifactory.com/download/221153?downloadfile=a.zip", "https://www.myminifactory.com/download/221153?downloadfile=a.zip"],
+        ["/object-files/221153/Northem_FemaleReaper.zip", "https://www.myminifactory.com/object-files/221153/Northem_FemaleReaper.zip"],
+        ["//www.myminifactory.com/object-files/221153/x.zip", "https://www.myminifactory.com/object-files/221153/x.zip"],
+        ["https://dl4.myminifactory.com/object-files/1/x.zip", "https://dl4.myminifactory.com/object-files/1/x.zip"]
+    ]) {
+        assert.equal(normalizeAssetUrl(raw), expected);
+    }
+
+    // Structural facts are value-free: no URL text, no query values.
+    const facts = describeRawUrl("download/221153/Northem_FemaleReaper.zip");
+    assert.deepEqual(
+        { present: facts.present, isString: facts.isString, empty: facts.empty, shape: facts.shape, hasQuery: facts.hasQuery, normalizedParseable: facts.normalizedParseable },
+        { present: true, isString: true, empty: false, shape: "path-relative", hasQuery: false, normalizedParseable: true }
+    );
+    assert.ok(facts.length > 0);
+    const text = JSON.stringify(facts);
+    assert.doesNotMatch(text, /download\/|Northem/);
+
+    // Empty and non-string shapes are reported, not guessed.
+    assert.equal(describeRawUrl("").shape, "empty");
+    assert.equal(describeRawUrl(null).shape, "empty");
+    assert.equal(describeRawUrl(42).shape, "not-a-string");
+
+    // A download of an unresolvable URL fails at the entry point with the
+    // raw shape in the sanitized summary — never a silent guess.
+});
+
+test("the metadata redaction boundary preserves MMF asset routes and sentinels stay unusable", () => {
+    // The shell-side sanitizer (mmf-metadata.jq) is applied by Step 1 and by
+    // the Step 2 preflight. It must keep MMF-host asset routes (creator ZIPs
+    // transfer through them) while redacting third-party and signed URLs.
+    const { spawnSync } = require("node:child_process");
+    const filter = path.resolve(__dirname, "../mmf-metadata.jq");
+    const run = (url) => {
+        const result = spawnSync("jq", ["-f", filter, "-c"], {
+            input: JSON.stringify({ note: url }), encoding: "utf8"
+        });
+        return JSON.parse(result.stdout).note;
+    };
+    assert.equal(run("https://www.myminifactory.com/object-files/221153/x.zip"),
+        "https://www.myminifactory.com/object-files/221153/x.zip");
+    assert.equal(run("https://dlcc.myminifactory.com/object-files/221153/N.zip?exp=1&sig=abc"), "[URL redacted]");
+    assert.equal(run("https://files.example-cdn.invalid/x.zip?token=SECRET"), "[URL redacted]");
+
+    // Redaction and invalidity sentinels must never normalize into plausible
+    // routes — a lost route is reported as lost, not disguised.
+    assert.equal(normalizeAssetUrl("[URL redacted]"), null);
+    assert.equal(normalizeAssetUrl("invalid-url"), null);
+    assert.equal(describeRawUrl("[URL redacted]").normalizedParseable, false);
 });
 
 test("unapproved and malformed redirects never reach the next request or leak the target", async () => {
