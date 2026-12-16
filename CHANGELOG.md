@@ -1,6 +1,6 @@
 # Changelog
 
-## [2.1.0-alpha.19] — 2026-12-16
+## [2.1.0-alpha.20] — 2026-12-16
 
 > **Prerelease.** Windows development build for manual testing; live
 > authentication and download flows have not yet been re-verified. The

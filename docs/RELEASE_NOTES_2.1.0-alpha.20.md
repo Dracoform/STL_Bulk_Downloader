@@ -1,104 +1,42 @@
-# Bulk Downloader 2.1.0-alpha.19 (Windows x64, development prerelease)
+# Bulk Downloader 2.1.0-alpha.20 (Windows x64, development prerelease)
 
-Alpha.18 acceptance narrowed the Creator-ZIP failure to the URL lifecycle:
-the transfer never happened — the route was already destroyed inside the
-metadata pipeline. This release identifies and fixes the exact destruction
-point. All alpha.18 architectural improvements (configured-workspace trust
-model, metadata auto-repair, per-model failure isolation, full transfer
-diagnostics) are retained unchanged, as are all security controls.
+alpha.19's Creator-ZIP URL-lifecycle fix stands unchanged; this release
+carries the two disk-space revisions from the acceptance feedback, with no
+additional functional changes beyond them.
 
-## Root cause: the metadata redaction boundary destroyed Creator-ZIP routes
+## Changed: disk space is a user-controlled condition
 
-The URL lifecycle, stage by stage:
-
-1. **Raw MMF metadata** — MMF delivers creator-ZIP routes as scheme-less
-   references (`www.myminifactory.com/…`, `download/…`), unusable as URLs.
-2. **JS sanitization** (`electron/mmf-metadata.js`) — preserved the route.
-3. **Shell sanitization (`mmf-metadata.jq`) — THE DESTRUCTION POINT.** This
-   filter is applied by Step 1 (`sanitize_metadata_file`) AND by the Step 2
-   preflight. It redacted **every URL carrying a query parameter** except
-   the canonical STL route — so creator-ZIP asset routes became
-   `[URL redacted]` in every cached metadata file, fresh or old.
-4. **Local persistence** — the redaction placeholder is what got stored.
-5. **Asset URL extraction** — `decode_download_url`'s printability check
-   rejects the placeholder's brackets and substitutes the sentinel
-   `invalid-url`.
-6. **Normalization (alpha.18)** — the new resolver then *masked* the
-   sentinels into plausible first-party routes, producing the misleading
-   `missing-scoped-cookie (route=mmf-account)` instead of the truth.
-7. **Destination classification / HTTP** — never reached for these files.
-
-## Fixes
-
-- **`mmf-metadata.jq`**: URLs on MMF-controlled hosts
-  (`*.myminifactory.com`) are now preserved **including their query** —
-  they are the functional transfer routes for creator-ZIP assets and the
-  metadata file is local user data. Third-party URLs, signature-style
-  tokens (`sig`/`exp`/`token`/`x-amz-signature`/`access_token` — signed
-  asset links stay runtime-only and are never written to metadata),
-  encoded/nested credential patterns and session secrets are still
-  redacted exactly as before. Verified: canonical STL routes, plain MMF
-  ZIP routes and non-credential queries are kept; signed dlcc links,
-  third-party URLs and cookie strings are still redacted.
-- **`electron/mmf-metadata.js`**: the JS sanitizer aligned with the same
-  rule.
-- **RFC 3986 reference resolution** (`normalizeAssetUrl`): scheme-less
-  (`www.myminifactory.com/…`, `download/…`), scheme-relative and
-  host-relative references are resolved against the first-party origin —
-  at metadata time AND at the transfer boundary, healing any cached
-  metadata in place. No endpoint is invented; only the reference base is
-  applied, and the destination policy still classifies every transfer.
-- **Sentinels are never normalized**: `[URL redacted]` and `invalid-url`
-  are reported as lost routes (with structural facts), never disguised as
-  usable URLs.
-- **Repair validation**: a metadata refresh only counts as repaired when
-  the replacement actually carries usable routes; otherwise the run
-  reports the structural facts (`present/isString/empty/shape/hasQuery/
-  length`) and the browser-trace request stands.
-
-## Diagnostics
-
-URL lifecycle facts are now logged at the transfer boundary
-(`[MMF] URL lifecycle diagnostics: present=… isString=… empty=… shape=…
-hasQuery=… length=… normalizedParseable=… stage=…`) — shapes only, never
-URL text, query values or credentials.
-
-## Transfer accounting (alpha.18 findings)
-
-- Images are counted as attempted transfers only when actually
-  transferred — skips no longer inflate `Failed transfers`.
-- Local archive counters unified: `Archives created locally from
-  downloaded files`, `Archives reused (model already complete, zipped
-  locally)`, alongside the whole-model archive counters.
-
-## Transfer test
-
-The redundant single-file test is now opt-in (unchecked by default):
-authentication is verified independently, so the default pipeline runs
-Step 1 → Step 2 Full directly. The `--test` mode remains available.
-
-## Known open item: base-cobble.stl size discrepancy
-
-Metadata says 142,132,084 bytes; the transfer delivers 10,215,484 bytes;
-the file is a structurally valid STL. This needs the authorized browser
-comparison from the trace request (download the same file in a browser,
-compare byte size) to determine whether the metadata is stale or the
-endpoint serves a different revision. It is tracked, reported, and does
-not silently pass validation.
+- **Configurable reserve** (settings slider, 5-100 GB, default 10 GB,
+  persisted) replaces fixed thresholds, checked against actual free space
+  on the workspace volume — which is now displayed next to the workspace
+  status.
+- **Metadata sizes are advisory only**: a validated existing file is kept
+  even when its size differs from metadata; an implausibly large metadata
+  size can no longer prevent or abort a download. The base-cobble.stl
+  size discrepancy is no longer a blocking item (kept, reported once,
+  never re-downloaded). STL structure validation, ZIP integrity checks and
+  HTML/corruption rejection are unchanged.
+- **Archive Mode** (persistent checkbox, default off): when free space
+  reaches the reserve the download **pauses** and a modal asks to resume —
+  "OK" rechecks actual free space and only then resumes; "Stop" ends the
+  batch safely. Without Archive Mode the download **stops** with a
+  notification; a new run is manual. There is no background polling and
+  never an automatic resumption.
+- Low-disk runs are recorded as **stopped/paused**, never failed; exit
+  code 7 carries the condition; completed assets and ledger entries are
+  always preserved.
 
 ## Verification
 
-Full offline suite: 20 node suites (96 assertions — including the
-redaction-boundary, RFC 3986 resolution and sentinel regression tests) +
-3 shell suites — all exit 0; `bash -n` on both pipeline scripts; Windows
-CI green including the real-Electron preload runtime smoke.
+Full offline suite: 20 node suites (96 assertions) + 3 shell suites — all
+exit 0; Windows CI green including the real-Electron preload runtime smoke.
 
-Verified offline: the redaction boundary keeps MMF routes and redacts
-third-party/signed/secret values; scheme-less references resolve; sentinels
-stay unusable; metadata repair validates its replacement. NOT verified
-(requires live MMF): whether the preserved creator-ZIP routes actually
-transfer ZIP payloads — the sanitized browser trace remains the requested
-evidence if the next live run still fails.
+## Open item (unchanged from alpha.19)
+
+Creator-ZIP downloads: the metadata redaction boundary that destroyed the
+routes is fixed and the RFC 3986 resolution is in place; whether the
+preserved routes transfer ZIP payloads still requires the live run (or the
+sanitized browser trace described in the alpha.19 notes).
 
 ## Fixed: the workspace stays authorized across restarts
 
@@ -299,7 +237,7 @@ this release, generated by the build workflow from the final artifacts.
 Verify before running (the installer name contains spaces):
 
 ```powershell
-Get-FileHash ".\Bulk Downloader Setup 2.1.0-alpha.19.exe" | Format-List
+Get-FileHash ".\Bulk Downloader Setup 2.1.0-alpha.20.exe" | Format-List
 ```
 
 ## Install notes
