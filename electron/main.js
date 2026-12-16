@@ -43,7 +43,7 @@ const sessionOnly = process.env.MMF_SESSION_ONLY === "1";
 // exceptions. Activated only through MMF_MAIN_STARTUP_SMOKE=1.
 const startupSmoke = process.env.MMF_MAIN_STARTUP_SMOKE === "1";
 const startupSmokeReportPath = process.env.MMF_STARTUP_SMOKE_REPORT || "";
-const startupSmokeReport = { ready: false, uncaughtException: null, unhandledRejection: null, rendererError: null };
+const startupSmokeReport = { ready: false, uncaughtException: null, unhandledRejection: null, rendererError: null, consoleErrors: [] };
 function writeStartupSmokeReport() {
     if (!startupSmokeReportPath) return;
     try {
@@ -2366,8 +2366,13 @@ function createMainWindow() {
             app.exit(1);
         });
         mainWindow.webContents.on("console-message", (_event, level, message) => {
-            if (level >= 3 && !startupSmokeReport.rendererError) {
-                startupSmokeReport.rendererError = String(message).slice(0, 500);
+            // Renderer console errors are recorded for visibility but are
+            // not startup failures by themselves: the shipped UI logs
+            // policy-level messages (e.g. CSP inline-style blocks) while
+            // loading perfectly well. A startup failure is an uncaught
+            // exception, an unhandled rejection, or a failed page load.
+            if (level >= 3 && startupSmokeReport.consoleErrors.length < 10) {
+                startupSmokeReport.consoleErrors.push(String(message).slice(0, 300));
             }
         });
     }

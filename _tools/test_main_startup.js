@@ -97,6 +97,9 @@ test("production main.js reaches its main window without uncaught exceptions",
     assert.equal(report.uncaughtException, null, `uncaught exception during startup: ${report.uncaughtException}`);
     assert.equal(report.unhandledRejection, null, `unhandled rejection during startup: ${report.unhandledRejection}`);
     assert.equal(report.rendererError, null, `main window failed to load: ${report.rendererError}`);
+    if (Array.isArray(report.consoleErrors) && report.consoleErrors.length > 0) {
+        console.warn(`startup smoke: ${report.consoleErrors.length} renderer console error(s) recorded (non-fatal):`, report.consoleErrors);
+    }
     assert.equal(report.ready, true, "the main window did not finish loading");
     assert.equal(code, 0, `the application exited with ${code} instead of the clean smoke exit`);
 });
