@@ -57,23 +57,26 @@ cancel_mmf_transfer() {
 
 mmf_http_download() {
     local purpose="$1" url output="$3" accept="$4"
-    local runtime="${MMF_HTTP_ELECTRON:-node}" secret="" status needs_cookie=0
+    local runtime="${MMF_HTTP_ELECTRON:-node}" secret="" status
     export -n url secret
     url="$2"
-    local metadata='^https://www\.myminifactory\.com/api/v2/objects/[0-9]+$'
-    local whole='^https://www\.myminifactory\.com/download/[0-9]+$'
-    local file='^https://www\.myminifactory\.com/download/[0-9]+\?downloadfile=[^&#[:space:]]+$'
     MMF_HTTP_RESULT=""
 
+    # Credential selection follows the Electron request policy, not a
+    # parallel Bash URL regex. The worker classifies the destination and
+    # attaches cookies ONLY to first-party account routes; the shell just
+    # forwards whatever scoped session cookie is available. Divergence
+    # between the two validators previously dropped cookies for approved
+    # routes (e.g. creator-supplied ZIP per-file URLs) and surfaced as
+    # missing-scoped-cookie. If no usable cookie is available the worker
+    # reports it with sanitized credential diagnostics; account cookies are
+    # never forwarded for public image purposes.
     case "$purpose" in
-        metadata) [[ "$url" =~ $metadata ]] && needs_cookie=1 ;;
-        whole-model) [[ "$url" =~ $whole ]] && needs_cookie=1 ;;
-        test|file) [[ "$url" =~ $file ]] && needs_cookie=1 ;;
+        metadata|whole-model|file|test)
+            secret="$(scoped_mmf_cookie 2>/dev/null)" || secret=""
+            ;;
+        *) secret="" ;;
     esac
-    if [[ "$needs_cookie" -eq 1 ]] && ! secret="$(scoped_mmf_cookie)"; then
-        printf '%s\n' '[MMF] Download incomplete: supply both unambiguous MMF session cookies.' >&2
-        return 90
-    fi
 
     if ! command -v "$runtime" >/dev/null 2>&1 || [[ ! -f "$SCRIPT_DIR/electron/mmf-download.js" ]]; then
         printf '%s\n' '[MMF] Download incomplete: HTTP runtime unavailable.' >&2

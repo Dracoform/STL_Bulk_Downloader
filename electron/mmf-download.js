@@ -38,16 +38,47 @@ function makeRequest(route, { cookie, accept, signal }) {
     });
 }
 
-function policyError(reason, route, hop, destinationSummary = null) {
+function policyError(reason, route, hop, destinationSummary = null, errorCode = "MMF_DESTINATION_BLOCKED") {
     let message = `${reason} (route=${route}, hop=${hop}`;
     if (destinationSummary) {
         message += `, destination=scheme:${destinationSummary.scheme} host:${destinationSummary.hostname} port:${destinationSummary.port}`;
     }
     message += ")";
     const error = new Error(message);
-    error.code = "MMF_DESTINATION_BLOCKED";
+    error.code = errorCode;
     error.destinationSummary = destinationSummary;
     return error;
+}
+
+// Sanitized credential facts about the cookie handed to this worker. Never
+// exposes cookie values, URLs or session identifiers — only field-name
+// presence, distinct-value counts and a coarse verdict. A distinct count
+// above 1 means the shell handed over ambiguous credentials.
+function describeCookieInput(cookie) {
+    const counts = { PHPSESSID: new Set(), cf_clearance: new Set() };
+    let malformedFields = 0;
+    const present = typeof cookie === "string" && cookie.length > 0;
+    if (present) {
+        for (const field of cookie.split(";")) {
+            const match = /^\s*(PHPSESSID|cf_clearance)=([^\s;,\x00-\x1f\x7f]+)\s*$/.exec(field);
+            if (match) {
+                counts[match[1]].add(match[2]);
+            } else if (field.trim()) {
+                malformedFields += 1;
+            }
+        }
+    }
+    const verdict = !present ? "absent"
+        : malformedFields > 0 ? "malformed"
+        : counts.PHPSESSID.size !== 1 || counts.cf_clearance.size !== 1 ? "incomplete-or-ambiguous"
+        : "unusable";
+    return {
+        present,
+        phpFields: counts.PHPSESSID.size,
+        clearanceFields: counts.cf_clearance.size,
+        malformedFields,
+        verdict
+    };
 }
 
 async function readBoundedBody(response, limit) {
@@ -154,7 +185,13 @@ async function download({ purpose, url, output, accept, cookie, asset, signal },
             throw policyError("external-to-account-redirect", source, hop);
         }
         if (route.cookie && !accountCookie) {
-            throw policyError("missing-scoped-cookie", route.label, hop);
+            const credentials = describeCookieInput(cookie);
+            console.error(`[MMF] Credential diagnostics: stage=transfer-handoff source=shell-worker-stdin present=${credentials.present ? 1 : 0} phpFields=${credentials.phpFields} clearanceFields=${credentials.clearanceFields} malformedFields=${credentials.malformedFields} verdict=${credentials.verdict}`);
+            // A credential-scope problem, not a destination-policy rejection:
+            // the route itself is approved, the session cookies did not arrive
+            // (or arrived malformed/ambiguous). Distinct exit path (91) so the
+            // pipeline can report the difference to the user.
+            throw policyError("missing-scoped-cookie", route.label, hop, null, "MMF_MISSING_SCOPED_COOKIE");
         }
         visitedExternal ||= !route.cookie;
         let response;
@@ -329,7 +366,11 @@ async function main() {
 
 if (require.main === module) {
     main().catch((error) => {
-        if (error.code === "MMF_DESTINATION_BLOCKED") {
+        if (error.code === "MMF_MISSING_SCOPED_COOKIE") {
+            console.error(`[MMF] Download incomplete: ${error.message}`);
+            console.error("[MMF] The session cookies did not reach the transfer worker. Re-capture the session in the app, then retry.");
+            process.exitCode = 91;
+        } else if (error.code === "MMF_DESTINATION_BLOCKED") {
             console.error(`[MMF] Download incomplete: ${error.message}`);
             process.exitCode = 90;
         } else {
@@ -339,4 +380,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { download, validateStlStructure };
+module.exports = { download, validateStlStructure, describeCookieInput };

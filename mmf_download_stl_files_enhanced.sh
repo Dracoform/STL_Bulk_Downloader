@@ -1112,6 +1112,21 @@ download_file_with_guards() {
     DOWNLOAD_LAST_CURL_EXIT=$?
     read -r DOWNLOAD_LAST_HTTP_CODE DOWNLOAD_LAST_CF_MITIGATED <<< "$MMF_HTTP_RESULT"
 
+    if [[ "$DOWNLOAD_LAST_CURL_EXIT" -eq 91 ]]; then
+        # Credential-scope failure, NOT destination policy: the route was
+        # approved but the session cookies did not reach the transfer worker.
+        # Same containment as a blocked destination (model incomplete, batch
+        # continues), but the user-visible cause and remedy differ.
+        rm -f "$tmp_path"
+        emit_asset_progress_unit "${model_id:-unknown}" "download" "blocked"
+        if [[ "$TEST_MODE" == "true" ]]; then
+            exit 91
+        fi
+        DOWNLOAD_LAST_FAILURE_REASON="missing-scoped-cookie"
+        record_missing_supplementary_asset "${model_id:-unknown}" "$purpose" "$download_url" "credentials" "$logical_name"
+        return 91
+    fi
+
     if [[ "$DOWNLOAD_LAST_CURL_EXIT" -eq 90 ]]; then
         rm -f "$tmp_path"
         emit_asset_progress_unit "${model_id:-unknown}" "download" "blocked"
@@ -3656,6 +3671,14 @@ for json_file in "${model_json_files[@]}"; do
                     break
                 fi
 
+                if [[ "$DOWNLOAD_LAST_FAILURE_REASON" == "missing-scoped-cookie" ]]; then
+                    rm -f "$output_file" "${output_file}.part" "$DOWNLOAD_LAST_TMP_FILE"
+                    model_blocked_by_policy=1
+                    emit_asset_progress_unit "$model_id" "model" "blocked"
+                    echo -e "  ${YELLOW}[CREDENTIALS] The session cookies did not reach the transfer worker for model $model_id (route approved, cookies missing or malformed); marking the model incomplete and continuing. Re-capture the session in the app and retry.${NC}"
+                    break
+                fi
+
                 if is_app_throttle_failure && [[ $app_throttle_attempts -lt $MAX_APP_THROTTLE_ATTEMPTS_PER_ITEM ]]; then
                     app_throttle_attempts=$((app_throttle_attempts + 1))
                     rm -f "$output_file" "${output_file}.part" "$DOWNLOAD_LAST_TMP_FILE"
@@ -3812,7 +3835,14 @@ rmdir "$STAGING_ROOT" 2>/dev/null || true
 emit_progress_event "{\"step\":\"assets\",\"event\":\"done\",\"totalModels\":$json_count,\"workTotal\":$ASSET_PROGRESS_TOTAL_UNITS,\"workDone\":$ASSET_PROGRESS_TOTAL_UNITS,\"modelsDone\":$ASSET_PROGRESS_MODELS_DONE}"
 
 echo -e "${GREEN}=======================================${NC}"
-echo -e "${GREEN}   Download Complete!${NC}"
+if [[ "$models_blocked_by_policy" -gt 0 ]] || [[ $((total_downloads - successful_downloads)) -gt 0 ]]; then
+    # Required assets remain missing: never present this run as fully
+    # successful. The distinct heading also lets the app distinguish
+    # partially completed batches from completed ones in the log.
+    echo -e "${YELLOW}   Download partially completed${NC}"
+else
+    echo -e "${GREEN}   Download Complete!${NC}"
+fi
 echo -e "${GREEN}=======================================${NC}"
 echo -e "${GREEN}New transfers: $successful_downloads of $total_downloads attempted downloads succeeded${NC}"
 if [[ "$skipped_downloads" -gt 0 ]]; then

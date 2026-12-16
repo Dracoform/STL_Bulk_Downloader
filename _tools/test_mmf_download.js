@@ -7,7 +7,7 @@ const { mkdtemp, readFile, rm, writeFile } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const path = require("node:path");
 const { Readable } = require("node:stream");
-const { download, validateStlStructure } = require("../electron/mmf-download");
+const { download, validateStlStructure, describeCookieInput } = require("../electron/mmf-download");
 const { scrubMetadata } = require("../electron/mmf-metadata");
 const { classifyDownload, describeRawUrl, normalizeAssetUrl } = require("../electron/mmf-request-policy");
 const { publicLookup } = require("../electron/mmf-public-network");
@@ -352,6 +352,45 @@ test("public resolver pins checked records and rejects private or mixed answers"
     ]) {
         await assert.rejects(check([publicAddress, privateAddress]), { code: "MMF_PRIVATE_NETWORK" });
     }
+});
+
+
+test("canonical creator-ZIP per-file request carries the scoped cookie; a missing one is a credential failure, not destination policy", async (t) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "mmf-fixture-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const output = path.join(dir, "bytes");
+    const calls = [];
+    const result = await download({ purpose: "file", url: individual, cookie, output, accept: "application/octet-stream" },
+        dispatch([{ status: 200 }], calls));
+    assert.equal(result.status, 200);
+    assert.equal(calls[0].cookie, cookie);
+    assert.equal(calls[0].target, "/download/123?downloadfile=example.stl");
+
+    // Empty cookie handoff: the route is approved, so this is a credential
+    // failure with its own code — never unapproved-destination.
+    await assert.rejects(
+        download({ purpose: "file", url: individual, cookie: "", output: path.join(dir, "bytes2") }, dispatch([], [])),
+        (error) => error.code === "MMF_MISSING_SCOPED_COOKIE" && /missing-scoped-cookie/.test(error.message)
+    );
+    // An unusable (malformed) cookie input must likewise be rejected as a
+    // credential failure without leaking any value.
+    await assert.rejects(
+        download({ purpose: "file", url: individual, cookie: "PHPSESSID=only-one", output: path.join(dir, "bytes3") }, dispatch([], [])),
+        { code: "MMF_MISSING_SCOPED_COOKIE" }
+    );
+});
+
+test("credential diagnostics report cookie-name presence and verdicts without values", async (t) => {
+    const assertDiag = (input, verdict, php, clearance) => {
+        const facts = describeCookieInput(input);
+        assert.equal(facts.verdict, verdict);
+        assert.equal(facts.phpFields, php);
+        assert.equal(facts.clearanceFields, clearance);
+    };
+    assertDiag("", "absent", 0, 0);
+    assertDiag("PHPSESSID=only-one", "incomplete-or-ambiguous", 1, 0);
+    assertDiag("PHPSESSID=a; PHPSESSID=b; cf_clearance=c", "incomplete-or-ambiguous", 2, 1);
+    assertDiag(cookie, "unusable", 1, 1);
 });
 
 test("shell bridge reports blocked transfer as incomplete and keeps signed URLs out of diagnostics", () => {

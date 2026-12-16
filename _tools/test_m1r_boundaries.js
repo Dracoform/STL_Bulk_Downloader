@@ -35,7 +35,7 @@ function reply(body, statusCode = 200) {
     return Object.assign(Readable.from(body), { statusCode, headers: {} });
 }
 
-test("a direct signed target keeps its exact bytes and receives no cookie on worker stdin", (t) => {
+test("a direct signed target keeps its exact bytes on worker stdin (cookie selection is the worker policy's job)", (t) => {
     const dir = temporaryDirectory(t);
     const worker = path.join(dir, "record-input");
     const resultFile = path.join(dir, "receipt.json");
@@ -69,7 +69,12 @@ console.log("200");
         timeout: 5000
     });
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(JSON.parse(fs.readFileSync(resultFile)), { exact: true, cookiePresent: false, clean: true });
+    // The shell forwards the scoped cookie for account purposes; whether a
+    // signed CDN destination may CARRY it is decided (and tested) in the
+    // worker policy, which attaches cookies only to first-party account
+    // routes. The handoff itself must keep the exact signed target bytes and
+    // must never leak the cookie through environment or arguments.
+    assert.deepEqual(JSON.parse(fs.readFileSync(resultFile)), { exact: true, cookiePresent: true, clean: true });
 });
 
 test("production metadata writes a stable file route and removes known credentials and signed URLs", async (t) => {

@@ -1520,7 +1520,7 @@ function feedPipelineProgressFromLog(text) {
             return;
         }
 
-        if (/Download Complete!/i.test(line)) {
+        if (/Download (Complete!|partially completed)/i.test(line)) {
             if (pipelineProgressState.step2CurrentModelId) {
                 markPipelineBatchModelDone(pipelineProgressState.step2CurrentModelId);
                 pipelineProgressState.step2CurrentModelId = "";

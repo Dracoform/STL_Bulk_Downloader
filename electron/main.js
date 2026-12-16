@@ -1837,6 +1837,11 @@ function startProcessRun(plan) {
         // least one model (see the worker's summary). It must be reported as
         // an explicit partial result — never as overall success.
         const partial = code === 5;
+        // Exit 91 = a credential-scope failure (missing-scoped-cookie): the
+        // route was approved but the session cookies did not reach the
+        // transfer worker. Reported distinctly from destination-policy
+        // blocks; the batch result is partial, never a success.
+        const credentialStopped = code === 91;
         // Exit 7 = the run stopped (or, in Archive Mode, paused) because free
         // disk space reached the configured reserve. Recoverable, never a
         // failure; resuming is always an explicit user decision.
@@ -1850,6 +1855,7 @@ function startProcessRun(plan) {
                 signal,
                 partial,
                 diskStopped,
+                credentialStopped,
                 ...(originals?.finish(code) || { success: code === 0 || code === 5 })
             });
     }
