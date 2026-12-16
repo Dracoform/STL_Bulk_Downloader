@@ -4,17 +4,22 @@
 # Single source of truth for the hierarchical archive layout so Step 1,
 # Step 2 and the migration can never develop divergent directory shapes.
 #
-# Layout:
-#   <workspace>/models/<Creator Name>/<Model Name>/STL/     (STL files + ZIP archives)
-#   <workspace>/models/<Creator Name>/<Model Name>/Images/  (preview images)
-#   <workspace>/models/<Creator Name>/<Model Name>/model_<id>.json
-#   <workspace>/models/_metadata/   (Step-1 working metadata)
-#   <workspace>/models/_downloaded/ (download-history ledgers)
+# The CONFIGURED WORKSPACE IS THE ARCHIVE ROOT. Whatever directory the user
+# selected — regardless of its name — directly contains the creator folders:
 #
-# Legacy flat layout (still recognized everywhere):
-#   <workspace>/stl_files/<id>_<Model Name>/…
-#   <workspace>/model_<id>.json  (Step-1 working metadata)
-#   <batch folder>/_downloaded/  (legacy history ledger)
+#   <workspace>/<Creator Name>/<Model Name>/STL/     (STL files + ZIP archives)
+#   <workspace>/<Creator Name>/<Model Name>/Images/  (preview images)
+#   <workspace>/<Creator Name>/<Model Name>/model_<id>.json
+#   <workspace>/_metadata/   (Step-1 working metadata)
+#   <workspace>/_downloaded/ (download-history ledgers)
+#
+# Legacy layouts (still recognized; the migration relocates them):
+#   <workspace>/stl_files/<id>_<Model Name>/…          (original flat tree)
+#   <workspace>/model_<id>.json                        (Step-1 legacy metadata)
+#   <batch folder>/_downloaded/                        (legacy history ledger)
+#   <workspace>/models/<Creator>/…                     (malformed alpha.28
+#      structure: an extra directory level; repaired by the migration, and
+#      read-only recognized by Step 2 so nothing re-downloads before repair)
 #
 # Folder names are HUMAN-READABLE: spaces and valid Unicode are preserved.
 # Only what Windows cannot store is removed; reserved device names are made
@@ -45,8 +50,8 @@ layout_trim() {
 # - whitespace and valid Unicode are preserved
 # - trailing dots/spaces are trimmed (Windows cannot store them)
 # - reserved device names get a trailing underscore
-# - the component is capped so <workspace>/models/<c>/<m>/STL/<file>.part
-#   still fits comfortably inside the classic 260-char Windows path budget
+# - the component is capped so <workspace>/<c>/<m>/STL/<file>.part still fits
+#   comfortably inside the classic 260-char Windows path budget
 sanitize_display_folder_name() {
     local cleaned="$1"
 
@@ -91,40 +96,91 @@ sanitize_display_folder_name() {
     printf '%s' "$cleaned"
 }
 
-# Creator folder name from a model's OWN metadata (never from GUI state).
-# Recognized shapes, in order of trust: creator.name, creator.username,
-# profile.name, profile.username, author. Fallback: Unknown Creator.
-layout_creator_from_metadata() { # $1 = metadata json file -> name on stdout
-    local json_file="$1"
-    local name=""
+# Creator name from a model's OWN metadata (never from GUI state).
+# Covers every creator shape observed in MMF catalog and object metadata:
+# nested objects (creator/profile/author/owner/user) and the flat
+# snake_case catalog fields (creator_name/creator_username).
+# Prints "SOURCE<TAB>NAME" where SOURCE is metadata|index|unknown — command
+# substitution runs in a subshell, so a plain variable cannot carry the
+# source back to the caller.
+# $1 = metadata json file, $2 = model id (enables the creator-index fallback)
+# $3 = OPTIONAL output variable name (printf -v style): sets $3 to the folder
+#      name and LAYOUT_CREATOR_SOURCE in the CALLING shell — needed because
+#      plain command substitution cannot propagate the source. Without $3 the
+#      result is printed as "source<TAB>name" on stdout.
+layout_creator_from_metadata() { # -> "source<TAB>name" on stdout (or -v mode)
+    local json_file="$1" model_id="${2:-}" outvar="${3:-}"
+    local name="" source="unknown" cleaned=""
     if [[ -n "$JQ_CMD" && -f "$json_file" ]]; then
         name="$($JQ_CMD -r '
             [ (.creator.name // "")
+            , (.creator.display_name // "")
             , (.creator.username // "")
+            , (.creator_name // "")
+            , (.creator_username // "")
             , (.profile.name // "")
+            , (.profile.display_name // "")
             , (.profile.username // "")
-            , (.author // "")
-            , (if (.creator | type) == "string" then .creator else "" end)
+            , (if (.author | type) == "string" then .author else (.author.name // .author.username // "") end)
+            , (.owner.name // .owner.username // "")
+            , (.user.name // .user.username // "")
+            , (.artist // "")
             ]
             | map(select(type == "string" and length > 0))
             | .[0] // ""' "$json_file" 2>/dev/null)"
     fi
     name="$(layout_trim "$name")"
-    local cleaned
-    if [[ -z "$name" ]]; then
-        cleaned="Unknown Creator"
-    else
+    if [[ -n "$name" ]]; then
         cleaned="$(sanitize_display_folder_name "$name")"
-        [[ -z "$cleaned" ]] && cleaned="Unknown Creator"
     fi
-    printf '%s' "$cleaned"
+    if [[ -n "$cleaned" && "$cleaned" != "unnamed" ]]; then
+        source="metadata"
+        if [[ -n "$outvar" ]]; then
+            LAYOUT_CREATOR_SOURCE="metadata"
+            printf -v "$outvar" '%s' "$cleaned"
+            return
+        fi
+        printf 'metadata\t%s' "$cleaned"
+        return
+    fi
+
+    # Authenticated catalog index fallback: the Electron main process records
+    # the creator of every catalog model it loads into _metadata/creator_index
+    # .json. This is data from the user's own authenticated library — never a
+    # GUI-selection substitute; entire-library downloads resolve the same way.
+    local index="${MMF_CREATOR_INDEX:-}"
+    if [[ -z "$index" && -n "${MODELS_ROOT:-}" ]]; then
+        index="$MODELS_ROOT/_metadata/creator_index.json"
+    fi
+    if [[ -n "$model_id" && -n "$JQ_CMD" && -n "$index" && -f "$index" ]]; then
+        name="$($JQ_CMD -r --arg id "$model_id" '
+            .models[$id].name // .models[$id] // ""' "$index" 2>/dev/null)"
+        name="$(layout_trim "$name")"
+        cleaned="$(sanitize_display_folder_name "$name")"
+        if [[ -n "$cleaned" && "$cleaned" != "unnamed" ]]; then
+            source="index"
+            if [[ -n "$outvar" ]]; then
+                LAYOUT_CREATOR_SOURCE="index"
+                printf -v "$outvar" '%s' "$cleaned"
+                return
+            fi
+            printf 'index\t%s' "$cleaned"
+            return
+        fi
+    fi
+
+    if [[ -n "$outvar" ]]; then
+        LAYOUT_CREATOR_SOURCE="unknown"
+        printf -v "$outvar" '%s' "Unknown Creator"
+        return
+    fi
+    printf 'unknown\tUnknown Creator'
 }
 
-# True when a directory already belongs to the given model id (its compact
-# JSON lives directly inside it). Used to adopt an existing directory instead
-# of minting a colliding name.
-_dir_belongs_to_model() { # $1 = dir, $2 = model id
-    [[ -f "$1/model_$2.json" ]] || [[ -f "$1/STL/../model_$2.json" ]]
+# True when the directory contains any model_<id>.json stamp (any model).
+# compgen -G performs real pathname expansion — [[ -e ]] does not glob.
+_dir_has_any_model_stamp() {
+    compgen -G "$1/model_*.json" > /dev/null
 }
 
 # Case-insensitive collision check for one path component inside a parent.
@@ -146,14 +202,8 @@ find_ci_sibling() { # $1 = parent dir, $2 = component name
     return 1
 }
 
-# True when the directory contains any model_<id>.json stamp (any model).
-# compgen -G performs real pathname expansion — [[ -e ]] does not glob.
-_dir_has_any_model_stamp() {
-    compgen -G "$1/model_*.json" > /dev/null
-}
-
 # Resolve (and create) the destination model directory for one model under
-# the new layout: models/<Creator>/<Model>[_<id>]/.
+# the archive layout: <workspace>/<Creator>/<Model>[_<id>]/.
 # The directory claims its identity IMMEDIATELY by writing model_<id>.json
 # (later overwritten by the enriched compact writer): this makes resume runs
 # adopt their own directory again and lets a different model that merely
@@ -161,11 +211,13 @@ _dir_has_any_model_stamp() {
 # Collision policy: same-directory-same-model adopts; a DIFFERENT model with
 # the same display name (including case-insensitive matches on Windows)
 # gets the stable numeric id appended so both survive.
-layout_resolve_model_dir() { # $1 = models root, $2 = model id, $3 = metadata json
+layout_resolve_model_dir() { # $1 = workspace root, $2 = model id, $3 = metadata json
     local models_root="$1" model_id="$2" json_file="$3"
-    local creator_dir="" model_name="" existing="" model_dir=""
+    local creator_raw="" creator_dir="" model_name="" existing="" model_dir=""
 
-    creator_dir="$(sanitize_display_folder_name "$(layout_creator_from_metadata "$json_file")")"
+    creator_raw="$(layout_creator_from_metadata "$json_file" "$model_id")"
+    LAYOUT_CREATOR_SOURCE="${creator_raw%%$'\t'*}"
+    creator_dir="$(sanitize_display_folder_name "${creator_raw#*$'\t'}")"
     [[ -z "$creator_dir" ]] && creator_dir="Unknown Creator"
 
     model_name="$($JQ_CMD -r '.name // ""' "$json_file" 2>/dev/null)"
@@ -220,12 +272,13 @@ layout_claim_model_dir() {
 }
 
 # Lookup WITHOUT creating anything: where WOULD this model live right now?
-# Returns 1 when no existing directory matches (nothing claimed yet).
-layout_peek_model_dir() { # $1 = models root, $2 = model id, $3 = metadata json
+# Prints the existing directory when one matches, prints nothing otherwise.
+layout_peek_model_dir() { # $1 = workspace root, $2 = model id, $3 = metadata json
     local models_root="$1" model_id="$2" json_file="$3"
-    local creator_dir="" model_name="" existing="" candidate=""
+    local creator_raw="" creator_dir="" model_name="" existing="" candidate=""
 
-    creator_dir="$(sanitize_display_folder_name "$(layout_creator_from_metadata "$json_file")")"
+    creator_raw="$(layout_creator_from_metadata "$json_file" "$model_id")"
+    creator_dir="$(sanitize_display_folder_name "${creator_raw#*$'\t'}")"
     [[ -z "$creator_dir" ]] && creator_dir="Unknown Creator"
 
     model_name="$($JQ_CMD -r '.name // ""' "$json_file" 2>/dev/null)"
@@ -256,7 +309,9 @@ layout_peek_model_dir() { # $1 = models root, $2 = model id, $3 = metadata json
     return 1
 }
 
-# Workspace-level well-known directories.
-layout_models_dir() { printf '%s/models' "$1"; }
-layout_metadata_dir() { printf '%s/models/_metadata' "$1"; }
-layout_history_dir() { printf '%s/models/_downloaded' "$1"; }
+# Workspace-level well-known directories. The configured workspace IS the
+# archive root; no extra directory level is ever appended, whatever the
+# workspace folder happens to be named.
+layout_models_dir() { printf '%s' "$1"; }
+layout_metadata_dir() { printf '%s/_metadata' "$1"; }
+layout_history_dir() { printf '%s/_downloaded' "$1"; }

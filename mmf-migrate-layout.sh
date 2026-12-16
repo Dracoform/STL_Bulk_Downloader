@@ -1,10 +1,15 @@
 #!/bin/bash
-# Bulk Downloader — explicit migration from the flat archive layout to the
-# hierarchical one.
+# Bulk Downloader — explicit migration to the hierarchical archive layout.
 #
-#   flat:  <workspace>/stl_files/<id>_<Model Name>/…  (+ workspace model_*.json)
-#   new:   <workspace>/models/<Creator>/<Model>/{STL,Images}/model_<id>.json
-#          <workspace>/models/_metadata/  <workspace>/models/_downloaded/
+# The CONFIGURED WORKSPACE IS THE ARCHIVE ROOT:
+#   target:  <workspace>/<Creator>/<Model>/{STL,Images}/model_<id>.json
+#            <workspace>/_metadata/  <workspace>/_downloaded/
+#
+# Sources handled (all moved, never re-downloaded):
+#   flat:        <workspace>/stl_files/<id>_<Model Name>/… (+ model_*.json)
+#   alpha.28:    <workspace>/models/<Creator>/<Model>/…  (extra directory
+#                level produced by the alpha.28 layout; repaired by moving
+#                creator folders and metadata/history up one level)
 #
 # Modes:
 #   --preview <workspace>   Print the plan; change nothing. Exit 3 = nothing to migrate.
@@ -52,6 +57,7 @@ MODELS_ROOT="$(layout_models_dir "$WORKSPACE")"
 METADATA_DIR="$(layout_metadata_dir "$WORKSPACE")"
 HISTORY_DIR="$(layout_history_dir "$WORKSPACE")"
 LEGACY_STL_ROOT="$WORKSPACE/stl_files"
+LEGACY_MODELS_ROOT="$WORKSPACE/models"
 JOURNAL="$METADATA_DIR/migration_journal.tsv"
 
 mkdir -p "$METADATA_DIR" "$HISTORY_DIR"
@@ -80,7 +86,9 @@ journal_move() { # $1 = source, $2 = destination dir, $3 = unit key, $4 = kind
             fi
             return 0
         fi
-        printf 'conflict\t%s\t%s\n' "$src" "$dest" >> "$JOURNAL"
+        if [[ "$MODE" == "apply" ]]; then
+            printf 'conflict\t%s\t%s\n' "$src" "$dest" >> "$JOURNAL"
+        fi
         plan_lines+=("CONFLICT: $src already exists at destination ($dest)")
         conflicts=$((conflicts + 1))
         return 1
@@ -115,6 +123,7 @@ migrate_model_dir() { # $1 = legacy model dir, $2 = model id
     local creator_name="Unknown Creator" model_name=""
     if [[ -n "$json_file" && -n "$JQ_CMD" ]]; then
         creator_name="$(layout_creator_from_metadata "$json_file")"
+        creator_name="${creator_name#*$'\t'}"
         model_name="$($JQ_CMD -r '.name // ""' "$json_file" 2>/dev/null)"
         model_name="$(sanitize_display_folder_name "$(layout_trim "$model_name")")"
     fi
@@ -203,6 +212,72 @@ already_done() { # $1 = source path
 
 # --- plan -------------------------------------------------------------------
 
+# Phase 0 — repair the malformed alpha.28 structure. alpha.28 appended an
+# extra "models/" level inside the workspace; the configured workspace is the
+# archive root, so every creator folder, the working metadata and the history
+# move up exactly one level. Model directories keep their inner STL/Images
+# structure — they are MOVED WHOLE, so nothing is re-verified, re-downloaded
+# or re-packed, and creator ZIPs stay byte-for-byte.
+repair_alpha28_phase() {
+    [[ -d "$LEGACY_MODELS_ROOT" ]] || return 0
+    local creator="" child="" dest=""
+    shopt -s nullglob
+    for creator in "$LEGACY_MODELS_ROOT"/*/; do
+        creator="${creator%/}"
+        [[ -d "$creator" ]] || continue
+        case "${creator##*/}" in _*|.*) continue ;; esac
+        dest="$WORKSPACE/${creator##*/}"
+        if [[ ! -e "$dest" ]]; then
+            if [[ "$MODE" == "apply" ]]; then
+                mkdir -p "$WORKSPACE" || return 1
+                if mv -f -- "$creator" "$dest"; then
+                    printf 'done\t%s\t%s\n' "$creator" "$dest" >> "$JOURNAL"
+                    plan_lines+=("REPAIR (alpha.28 creator): ${creator##*/} moved up one level")
+                else
+                    printf 'failed\t%s\t%s\n' "$creator" "$dest" >> "$JOURNAL"
+                    plan_lines+=("FAILED: could not move ${creator} up to ${dest}")
+                    conflicts=$((conflicts + 1))
+                fi
+            else
+                plan_lines+=("REPAIR (alpha.28 creator): ${creator##*/} moves up one level")
+                planned=$((planned + 1))
+            fi
+            continue
+        fi
+        # The creator folder exists at the root (flat or already repaired):
+        # move each model directory into it, conflict-safe (journal_move
+        # counts each planned unit itself).
+        for child in "$creator"/*/; do
+            child="${child%/}"
+            [[ -d "$child" ]] || continue
+            journal_move "$child" "$dest" alpha28 model || conflicts=$((conflicts + 1))
+        done
+        rmdir "$creator" 2>/dev/null || true
+    done
+    # alpha.28 metadata and history join the root-level locations.
+    for f in "$LEGACY_MODELS_ROOT"/_metadata/*; do
+        [[ -e "$f" ]] || continue
+        journal_move "$f" "$METADATA_DIR" alpha28 metadata || conflicts=$((conflicts + 1))
+    done
+    for f in "$LEGACY_MODELS_ROOT"/_downloaded/*; do
+        [[ -e "$f" ]] || continue
+        journal_move "$f" "$HISTORY_DIR" alpha28 history || conflicts=$((conflicts + 1))
+    done
+    # Only an EMPTY alpha.28 models/ directory is removed; the emptied
+    # _metadata/_downloaded subdirectories go first.
+    if [[ "$MODE" == "apply" && -d "$LEGACY_MODELS_ROOT" ]]; then
+        rmdir "$LEGACY_MODELS_ROOT/_metadata" "$LEGACY_MODELS_ROOT/_downloaded" 2>/dev/null || true
+        if [[ -z "$(ls -A "$LEGACY_MODELS_ROOT" 2>/dev/null)" ]]; then
+            rmdir "$LEGACY_MODELS_ROOT" 2>/dev/null || true
+            plan_lines+=("REPAIR: empty alpha.28 models/ directory removed")
+        else
+            plan_lines+=("REPAIR: alpha.28 models/ still contains items that were not moved (see conflicts above)")
+            conflicts=$((conflicts + 1))
+        fi
+    fi
+    shopt -u nullglob
+}
+
 declare -a legacy_dirs=()
 if [[ -d "$LEGACY_STL_ROOT" ]]; then
     shopt -s nullglob
@@ -220,6 +295,9 @@ fi
 if [[ "$MODE" == "apply" ]]; then
     touch "$JOURNAL"
 fi
+
+# Phase 0: repair the malformed alpha.28 structure (extra models/ level).
+repair_alpha28_phase
 
 for d in "${legacy_dirs[@]-}"; do
     [[ -n "$d" ]] || continue

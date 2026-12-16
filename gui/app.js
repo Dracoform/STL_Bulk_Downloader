@@ -3230,24 +3230,11 @@ function getActiveDownloadsPath() {
 }
 
 function getActiveStlFilesPath() {
-    // The archive layout default is now the hierarchical models/ tree; a
-    // saved settings value (legacy stl_files path) still takes precedence.
+    // The configured workspace IS the archive root; a saved settings value
+    // still takes precedence over the default.
     const downloadsPath = getActiveDownloadsPath();
     if (downloadsPath && runtimePlatform === "darwin") return `${downloadsPath.replace(/\/+$/, "")}/MMF Originals`;
-    if (downloadsPath) {
-        if (downloadsPath.endsWith("\\") || downloadsPath.endsWith("/")) {
-            return `${downloadsPath}models`;
-        }
-
-        const separator = downloadsPath.includes("\\") && !downloadsPath.includes("/") ? "\\" : "/";
-        return `${downloadsPath}${separator}models`;
-    }
-
-    if (runtimeInfoCache && runtimeInfoCache.stlFilesPath) {
-        return runtimeInfoCache.stlFilesPath;
-    }
-
-    return "";
+    return downloadsPath || "";
 }
 
 async function openPathFromUi(pathValue, label, options = {}) {
@@ -5236,7 +5223,7 @@ if (elements.migrateArchiveLayoutBtn) {
             const excerpt = (preview.output || "").split("\n").slice(0, 40).join("\n");
             const confirmed = await showConfirmDialog(
                 "Migrate the archive layout?\n\n"
-                + "The flat stl_files/ tree is reorganized into models/<Creator>/<Model>/ with STL/ and Images/ subfolders. "
+                + "The workspace is the archive root: models are organized as <Creator>/<Model>/ with STL/ and Images/ subfolders directly inside it (this also repairs the extra models/ level produced by alpha.28). "
                 + "Existing archives are MOVED, never re-downloaded; conflicting files are kept, never overwritten.\n\n"
                 + "Preview (first 40 lines):\n\n"
                 + excerpt

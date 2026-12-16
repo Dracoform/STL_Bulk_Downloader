@@ -1,5 +1,5 @@
 // Acceptance tests for the hierarchical archive layout
-// models/<Creator>/<Model>/{STL,Images}/ + models/_metadata/ + _downloaded/,
+// <Creator>/<Model>/{STL,Images}/ + _metadata/ + _downloaded/ at the workspace root,
 // the flat->hierarchical migration, and zero-transfer reruns.
 //
 //   node _tools/test_archive_layout.js
@@ -90,8 +90,8 @@ test("models from multiple creators are grouped by their metadata creator", {
     const run = bash([step2], { cwd: workspace, env, input: "PHPSESSID=fixture-php; cf_clearance=fixture-edge\n" });
     assert.equal(run.status, 0, run.stderr + run.stdout);
 
-    const a = path.join(workspace, "models", "Northern Miniatures", "Alpha One");
-    const b = path.join(workspace, "models", "Southern Forge", "Beta Two");
+    const a = path.join(workspace, "Northern Miniatures", "Alpha One");
+    const b = path.join(workspace, "Southern Forge", "Beta Two");
     assert.equal(fs.existsSync(path.join(a, "STL", "Alpha_One.zip")), true, run.stdout);
     assert.equal(fs.existsSync(path.join(b, "STL", "Beta_Two.zip")), true);
     assert.equal(fs.existsSync(path.join(a, "model_101.json")), true);
@@ -111,8 +111,8 @@ test("identically named models from different creators live in separate creator 
     const env = { ...FIXTURE_ENV, HOME: workspace, MMF_HTTP_ELECTRON: offlineStep2Worker(workspace, calls) };
     const run = bash([step2], { cwd: workspace, env, input: "PHPSESSID=fixture-php; cf_clearance=fixture-edge\n" });
     assert.equal(run.status, 0, run.stderr + run.stdout);
-    assert.equal(fs.existsSync(path.join(workspace, "models", "Northern Miniatures", "Cool Model", "STL", "Cool_Model.zip")), true, run.stdout);
-    assert.equal(fs.existsSync(path.join(workspace, "models", "Southern Forge", "Cool Model", "STL", "Cool_Model.zip")), true);
+    assert.equal(fs.existsSync(path.join(workspace, "Northern Miniatures", "Cool Model", "STL", "Cool_Model.zip")), true, run.stdout);
+    assert.equal(fs.existsSync(path.join(workspace, "Southern Forge", "Cool Model", "STL", "Cool_Model.zip")), true);
 });
 
 // ---------------------------------------------------------------------------
@@ -128,8 +128,8 @@ test("same-name models within one creator are disambiguated by model id", {
     const env = { ...FIXTURE_ENV, HOME: workspace, MMF_HTTP_ELECTRON: offlineStep2Worker(workspace, calls) };
     const run = bash([step2], { cwd: workspace, env, input: "PHPSESSID=fixture-php; cf_clearance=fixture-edge\n" });
     assert.equal(run.status, 0, run.stderr + run.stdout);
-    assert.equal(fs.existsSync(path.join(workspace, "models", "Northern Miniatures", "Cool Model", "STL", "Cool_Model.zip")), true);
-    assert.equal(fs.existsSync(path.join(workspace, "models", "Northern Miniatures", "Cool Model_402", "STL", "Cool_Model.zip")), true);
+    assert.equal(fs.existsSync(path.join(workspace, "Northern Miniatures", "Cool Model", "STL", "Cool_Model.zip")), true);
+    assert.equal(fs.existsSync(path.join(workspace, "Northern Miniatures", "Cool Model_402", "STL", "Cool_Model.zip")), true);
     // A rerun adopts its own directory again (resume-safe).
     const rerun = bash([step2], { cwd: workspace, env, input: "PHPSESSID=fixture-php; cf_clearance=fixture-edge\n" });
     assert.equal(rerun.status, 0, rerun.stderr + rerun.stdout);
@@ -165,17 +165,17 @@ test("migration moves flat archives into the hierarchical layout without transfe
     // Apply moves everything; creator ZIP bytes are preserved exactly.
     const apply = bash([migrate, "--apply", workspace], { env: { ...process.env, PATH: TEST_PATH } });
     assert.equal(apply.status, 0, apply.stderr + apply.stdout);
-    assert.equal(fs.readFileSync(path.join(workspace, "models", "Northern Miniatures", "Cool Model", "STL", "Cool Model.zip"), "utf8"), zipBytes);
-    assert.equal(fs.readFileSync(path.join(workspace, "models", "Northern Miniatures", "Cool Model", "Images", "render.jpg"), "utf8"), "img");
-    assert.equal(fs.readFileSync(path.join(workspace, "models", "Northern Miniatures", "Cool Model_502", "STL", "Other.zip"), "utf8"), "PK\x03\x04other");
-    assert.equal(fs.existsSync(path.join(workspace, "models", "_metadata", "model_501.json")), true);
-    assert.equal(fs.existsSync(path.join(workspace, "models", "_downloaded", "Northern.json")), true);
+    assert.equal(fs.readFileSync(path.join(workspace, "Northern Miniatures", "Cool Model", "STL", "Cool Model.zip"), "utf8"), zipBytes);
+    assert.equal(fs.readFileSync(path.join(workspace, "Northern Miniatures", "Cool Model", "Images", "render.jpg"), "utf8"), "img");
+    assert.equal(fs.readFileSync(path.join(workspace, "Northern Miniatures", "Cool Model_502", "STL", "Other.zip"), "utf8"), "PK\x03\x04other");
+    assert.equal(fs.existsSync(path.join(workspace, "_metadata", "model_501.json")), true);
+    assert.equal(fs.existsSync(path.join(workspace, "_downloaded", "Northern.json")), true);
     assert.equal(fs.existsSync(path.join(workspace, "stl_files")), false, "the empty flat tree is removed after a clean migration");
 
     // A zero-transfer rerun of Step 2 recognizes the migrated models.
     const calls = path.join(workspace, "calls");
     const env = { ...FIXTURE_ENV, HOME: workspace, MMF_HTTP_ELECTRON: offlineStep2Worker(workspace, calls) };
-    // Migrated metadata is in models/_metadata now; the run sees complete
+    // Migrated metadata is in _metadata now; the run sees complete
     // models with their archives and transfers nothing.
     const rerun = bash([step2], { cwd: workspace, env, input: "PHPSESSID=fixture-php; cf_clearance=fixture-edge\n" });
     assert.equal(rerun.status, 0, rerun.stderr + rerun.stdout);
@@ -200,7 +200,7 @@ test("migration is resumable and never overwrites conflicts", (t) => {
     fs.writeFileSync(path.join(workspace, "stl_files", "601_Cool Model", "Cool Model.zip"), "PK\x03\x04CONFLICT");
     const rerun = bash([migrate, "--apply", workspace], { env });
     assert.equal(rerun.status, 4, "a conflicting unit is reported, not silently overwritten");
-    assert.equal(fs.readFileSync(path.join(workspace, "models", "Northern Miniatures", "Cool Model", "STL", "Cool Model.zip"), "utf8"), "PK\x03\x04one", "the migrated archive was not overwritten");
+    assert.equal(fs.readFileSync(path.join(workspace, "Northern Miniatures", "Cool Model", "STL", "Cool Model.zip"), "utf8"), "PK\x03\x04one", "the migrated archive was not overwritten");
     assert.equal(fs.readFileSync(path.join(workspace, "stl_files", "601_Cool Model", "Cool Model.zip"), "utf8"), "PK\x03\x04CONFLICT", "the conflicting file was preserved, not deleted");
 });
 
@@ -211,9 +211,9 @@ test("the Electron layout module groups exactly like the bash module", (t) => {
     const workspace = scratch(t, "shared");
     const json = { id: 701, name: "Cool Model", creator: { id: 9, name: "Northern Miniatures" }, files: { items: [] } };
     const dir = layoutModule.resolveModelDir(layoutModule.modelsPath(workspace), "701", json);
-    assert.equal(dir, path.join(workspace, "models", "Northern Miniatures", "Cool Model"));
+    assert.equal(dir, path.join(workspace, "Northern Miniatures", "Cool Model"));
     const second = layoutModule.resolveModelDir(layoutModule.modelsPath(workspace), "702", json);
-    assert.equal(second, path.join(workspace, "models", "Northern Miniatures", "Cool Model_702"));
+    assert.equal(second, path.join(workspace, "Northern Miniatures", "Cool Model_702"));
     // Download-history scanning recognizes the new tree and the legacy tree.
     fs.mkdirSync(path.join(dir, "STL"), { recursive: true });
     fs.writeFileSync(path.join(dir, "STL", "a.zip"), "PK");
@@ -242,16 +242,135 @@ test("a missing archive under the new layout is re-downloaded without touching e
     assert.equal(first.status, 0, first.stderr + first.stdout);
 
     // Remove the archive: the next run must recover exactly it.
-    fs.rmSync(path.join(workspace, "models", "Northern Miniatures", "Cool Model", "STL", "Cool_Model.zip"));
+    fs.rmSync(path.join(workspace, "Northern Miniatures", "Cool Model", "STL", "Cool_Model.zip"));
     const callsBefore = fs.existsSync(calls) ? fs.readFileSync(calls, "utf8").split("file\n").length - 1 : 0;
     const second = bash([step2], { cwd: workspace, env, input });
     assert.equal(second.status, 0, second.stderr + second.stdout);
     const callsAfter = fs.readFileSync(calls, "utf8").split("file\n").length - 1;
     assert.equal(callsAfter - callsBefore, 1, "exactly the missing archive was re-transferred");
-    assert.equal(fs.existsSync(path.join(workspace, "models", "Northern Miniatures", "Cool Model", "STL", "Cool_Model.zip")), true);
+    assert.equal(fs.existsSync(path.join(workspace, "Northern Miniatures", "Cool Model", "STL", "Cool_Model.zip")), true);
 
     // And a third run is again a zero-transfer rerun.
     const third = bash([step2], { cwd: workspace, env, input });
     assert.equal(third.status, 0, third.stderr + third.stdout);
     assert.equal(fs.readFileSync(calls, "utf8").split("file\n").length - 1, callsAfter);
+});
+
+// ---------------------------------------------------------------------------
+// alpha.28 repair: the malformed extra models/ level is moved up one level
+// without any transfer, preserving archives, images, metadata and history.
+
+// Minimal helper: a real (valid) ZIP for fixture archives, since Step 2
+// correctly re-downloads archives that fail integrity validation.
+function makeValidZip(destPath, content) {
+    const tmp = path.join(path.dirname(destPath), `.${path.basename(destPath)}.build`);
+    fs.writeFileSync(tmp, content);
+    const r = spawnSync("zip", ["-j", "-q", destPath, tmp], { env: { ...process.env, PATH: TEST_PATH } });
+    fs.rmSync(tmp, { force: true });
+    if (r.status !== 0) throw new Error(`zip failed: ${r.stderr}`);
+}
+
+test("the malformed alpha.28 models/ tree is repaired into the workspace root without transfers", (t) => {
+    const workspace = scratch(t, "alpha28repair");
+    // Malformed alpha.28 output as the user found it.
+    fs.mkdirSync(path.join(workspace, "models", "Northern Miniatures", "Cool Model", "STL"), { recursive: true });
+    fs.mkdirSync(path.join(workspace, "models", "Northern Miniatures", "Cool Model", "Images"), { recursive: true });
+    fs.writeFileSync(path.join(workspace, "models", "Northern Miniatures", "Cool Model", "model_501.json"), JSON.stringify({ id: 501, name: "Cool Model", creator: { id: 9, name: "Northern Miniatures" }, files: { items: [] } }));
+    makeValidZip(path.join(workspace, "models", "Northern Miniatures", "Cool Model", "STL", "Cool_Model.zip"), "alpha28-bytes");
+    fs.writeFileSync(path.join(workspace, "models", "Northern Miniatures", "Cool Model", "Images", "render.jpg"), "img");
+    fs.mkdirSync(path.join(workspace, "models", "_metadata"), { recursive: true });
+    fs.writeFileSync(path.join(workspace, "models", "_metadata", "model_501.json"), JSON.stringify({ id: 501, name: "Cool Model", creator: { id: 9, name: "Northern Miniatures" }, files: { items: [] } }));
+    fs.writeFileSync(path.join(workspace, "models", "_metadata", "501_missing_supplementary_assets.txt"), "2026-12-16 kind=image host=dl4.example.com reason=transfer-failed model=501 asset=image_1\n");
+    fs.mkdirSync(path.join(workspace, "models", "_downloaded"), { recursive: true });
+    fs.writeFileSync(path.join(workspace, "models", "_downloaded", "Northern.json"), JSON.stringify({ version: 1, ids: [501], legacyIds: [] }));
+
+    const env = { ...process.env, PATH: TEST_PATH };
+    const preview = bash([migrate, "--preview", workspace], { env });
+    assert.equal(preview.status, 0, preview.stderr + preview.stdout);
+    assert.match(preview.stdout, /moves up one level/);
+    assert.equal(fs.existsSync(path.join(workspace, "models", "Northern Miniatures")), true, "preview changes nothing");
+
+    const apply = bash([migrate, "--apply", workspace], { env });
+    assert.equal(apply.status, 0, apply.stderr + apply.stdout);
+    assert.equal(fs.readFileSync(path.join(workspace, "Northern Miniatures", "Cool Model", "STL", "Cool_Model.zip"), "utf8").includes("alpha28-bytes"), true);
+    assert.equal(fs.readFileSync(path.join(workspace, "Northern Miniatures", "Cool Model", "Images", "render.jpg"), "utf8"), "img");
+    assert.equal(fs.existsSync(path.join(workspace, "_metadata", "model_501.json")), true);
+    assert.equal(fs.existsSync(path.join(workspace, "_metadata", "501_missing_supplementary_assets.txt")), true);
+    assert.equal(fs.existsSync(path.join(workspace, "_downloaded", "Northern.json")), true);
+    assert.equal(fs.existsSync(path.join(workspace, "models")), false, "the empty alpha.28 level is removed");
+
+    // Zero-transfer rerun: the repaired model is recognized as complete.
+    const calls = path.join(workspace, "calls");
+    const runEnv = { ...FIXTURE_ENV, HOME: workspace, MMF_HTTP_ELECTRON: offlineStep2Worker(workspace, calls) };
+    fs.writeFileSync(path.join(workspace, "_metadata", "model_501.json"), JSON.stringify({
+        id: 501, name: "Cool Model", is_bought: true, creator: { id: 9, name: "Northern Miniatures" },
+        files: { items: [{ filename: "Cool Model-main.stl", size: 4, download_url: `https://www.myminifactory.com/download/501?downloadfile=Cool%20Model-main.stl` }] }
+    }));
+    const rerun = bash([step2], { cwd: workspace, env: runEnv, input: "PHPSESSID=fixture-php; cf_clearance=fixture-edge\n" });
+    assert.equal(rerun.status, 0, rerun.stderr + rerun.stdout);
+    assert.equal(fs.existsSync(calls), false, "the rerun transferred nothing after the repair");
+});
+
+// ---------------------------------------------------------------------------
+// A workspace literally named "models" is the archive root like any other;
+// no special-casing, no extra level.
+
+test("a workspace named models is used directly as the archive root", (t) => {
+    const outer = scratch(t, "outer");
+    const workspace = path.join(outer, "models");
+    fs.mkdirSync(workspace, { recursive: true });
+    writeMetadata(workspace, 601, "Cool Model", { id: 9, name: "Northern Miniatures" });
+    const calls = path.join(workspace, "calls");
+    const env = { ...FIXTURE_ENV, HOME: workspace, MMF_HTTP_ELECTRON: offlineStep2Worker(workspace, calls) };
+    const run = bash([step2], { cwd: workspace, env, input: "PHPSESSID=fixture-php; cf_clearance=fixture-edge\n" });
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+    assert.equal(fs.existsSync(path.join(workspace, "Northern Miniatures", "Cool Model", "STL", "Cool_Model.zip")), true, run.stdout);
+    assert.equal(fs.existsSync(path.join(workspace, "Northern Miniatures", "Cool Model", "model_601.json")), true);
+    assert.equal(fs.existsSync(path.join(workspace, "models")), false, "no extra models/ level is appended");
+});
+
+// ---------------------------------------------------------------------------
+// Creator resolution against real-world MMF metadata shapes: the flat
+// catalog fields (creator_name/creator_id, as MMF's library feed delivers)
+// and the creator-index fallback when object metadata carries no creator.
+
+test("real-world MMF creator shapes resolve: flat catalog fields and creator index", {
+    skip: !nativeReady && "requires native jq/zip/unzip"
+}, (t) => {
+    const workspace = scratch(t, "realshapes");
+
+    // Shape 1: flat creator_name/creator_id as MMF catalog metadata delivers.
+    const items1 = [{ filename: "Flat-main.stl", size: 4, download_url: "https://www.myminifactory.com/download/701?downloadfile=Flat-main.stl" }];
+    fs.writeFileSync(path.join(workspace, "model_701.json"), JSON.stringify({
+        id: 701, name: "Flat Named", is_bought: true, creator_id: 41, creator_name: "Stack KS", files: { items: items1 }
+    }));
+    // Shape 2: no creator anywhere in object metadata — resolved from the
+    // authenticated creator index recorded by the Electron catalog load.
+    const items2 = [{ filename: "Indexed-main.stl", size: 4, download_url: "https://www.myminifactory.com/download/702?downloadfile=Indexed-main.stl" }];
+    fs.writeFileSync(path.join(workspace, "model_702.json"), JSON.stringify({
+        id: 702, name: "Indexed Model", is_bought: true, files: { items: items2 }
+    }));
+    fs.mkdirSync(path.join(workspace, "_metadata"), { recursive: true });
+    fs.writeFileSync(path.join(workspace, "_metadata", "creator_index.json"), JSON.stringify({
+        version: 1, updated: "2026-12-17T00:00:00Z",
+        models: { 702: { name: "Index Only Creator", id: "77", username: "indexonly" } }
+    }));
+    // Shape 3: no creator in metadata and none in the index — explicit
+    // Unknown Creator with a diagnostic.
+    const items3 = [{ filename: "Unknown-main.stl", size: 4, download_url: "https://www.myminifactory.com/download/703?downloadfile=Unknown-main.stl" }];
+    fs.writeFileSync(path.join(workspace, "model_703.json"), JSON.stringify({
+        id: 703, name: "Mystery Model", is_bought: true, files: { items: items3 }
+    }));
+
+    const calls = path.join(workspace, "calls");
+    const env = { ...FIXTURE_ENV, HOME: workspace, MMF_HTTP_ELECTRON: offlineStep2Worker(workspace, calls) };
+    const run = bash([step2], { cwd: workspace, env, input: "PHPSESSID=fixture-php; cf_clearance=fixture-edge\n" });
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+    assert.equal(fs.existsSync(path.join(workspace, "Stack KS", "Flat Named", "STL", "Flat_Named.zip")), true, run.stdout);
+    assert.equal(fs.existsSync(path.join(workspace, "Index Only Creator", "Indexed Model", "STL", "Indexed_Model.zip")), true);
+    assert.equal(fs.existsSync(path.join(workspace, "Unknown Creator", "Mystery Model", "STL", "Mystery_Model.zip")), true);
+    // The unresolved creator is reported explicitly, never silently.
+    assert.match(run.stdout, /\[META\] Creator could not be determined for model 703/);
+    assert.doesNotMatch(run.stdout, /\[META\] Creator could not be determined for model 701/);
+    assert.doesNotMatch(run.stdout, /\[META\] Creator could not be determined for model 702/);
 });

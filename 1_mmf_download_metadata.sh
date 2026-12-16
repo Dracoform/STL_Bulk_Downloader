@@ -381,12 +381,12 @@ if [[ ! -f "$MODEL_IDS_FILE" ]]; then
     exit 1
 fi
 
-# Create downloads directory. Working metadata lives in models/_metadata/ so
-# the workspace root stays clean; Step 2 reads both this location and the
-# legacy workspace root.
+# Create downloads directory. The configured download root IS the archive
+# root: working metadata lives in _metadata/ directly beneath it, and Step 2
+# reads both this location and the legacy workspace root.
 mkdir -p "$DOWNLOAD_ROOT"
-mkdir -p "$DOWNLOAD_ROOT/models/_metadata"
-cd "$DOWNLOAD_ROOT/models/_metadata" || exit
+mkdir -p "$DOWNLOAD_ROOT/_metadata"
+cd "$DOWNLOAD_ROOT/_metadata" || exit
 cleanup_orphan_metadata_parts
 
 # Fix Windows line endings if present (common issue)
@@ -559,7 +559,7 @@ emit_progress_event "{\"step\":\"metadata\",\"event\":\"done\",\"total\":$total}
 
 echo ""
 echo -e "${GREEN}Metadata download complete!${NC}"
-echo "Downloaded metadata files are in: $DOWNLOAD_ROOT/models/_metadata"
+echo "Downloaded metadata files are in: $DOWNLOAD_ROOT/_metadata"
 echo "Total JSON files: $(ls -1 model_*.json 2>/dev/null | wc -l)"
 echo "Metadata refresh attempts (damaged Creator-ZIP routes): $METADATA_REPAIRED_ATTEMPTS"
 echo "Metadata repairs completed (replacement validated): $METADATA_REPAIRED"

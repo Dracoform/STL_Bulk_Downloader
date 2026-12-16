@@ -1235,6 +1235,45 @@ function checkWorkspaceAuthorization(rawPath) {
     return validateAndConfigureWorkspace(rawPath);
 }
 
+// Persists the creator of every catalog model into the archive workspace's
+// _metadata/creator_index.json. The bash layout layer uses this as a fallback
+// when a model's own object metadata carries no creator field — it is data
+// from the user's authenticated library, never a GUI-selection substitute,
+// so entire-library downloads resolve creators exactly like filtered ones.
+function recordCreatorIndex(items, saved) {
+    try {
+        const workspace = resolveWorkflowPaths({ downloadRoot: saved.downloadRoot }).downloadsPath;
+        const metadataDir = layout.metadataPath(workspace);
+        fs.mkdirSync(metadataDir, { recursive: true, mode: 0o700 });
+        const indexFile = path.join(metadataDir, "creator_index.json");
+        let index = { version: 1, updated: "", models: {} };
+        try {
+            const existing = JSON.parse(fs.readFileSync(indexFile, "utf8"));
+            if (existing && typeof existing === "object" && existing.models && typeof existing.models === "object") {
+                index = existing;
+            }
+        } catch (_error) {
+            // no valid previous index; start fresh
+        }
+        let added = 0;
+        for (const item of Array.isArray(items) ? items : []) {
+            if (!item || !/^\d+$/.test(String(item.id))) continue;
+            const name = String(item.creatorName || item.creatorUsername || "").trim();
+            const id = String(item.creatorId || "").trim();
+            if (!name && !id) continue;
+            const entry = { name, id, username: String(item.creatorUsername || "").trim() };
+            if (JSON.stringify(index.models[item.id]) !== JSON.stringify(entry)) added += 1;
+            index.models[item.id] = entry;
+        }
+        index.updated = new Date().toISOString();
+        fs.writeFileSync(indexFile, JSON.stringify(index, null, 2), { mode: 0o600 });
+        return { ok: true, added };
+    } catch (_error) {
+        // The index is a fallback convenience; never fail the catalog run.
+        return { ok: false };
+    }
+}
+
 function resolveWorkflowPaths(rawConfig) {
     const scriptRoot = getScriptRoot();
     const config = rawConfig && typeof rawConfig === "object" ? rawConfig : {};
@@ -1791,6 +1830,7 @@ async function resolveOwnModelIds(rawConfig, signal) {
         const scrubbed = scrubMetadata(result, saved);
         if (scrubbed && scrubbed.ok) {
             catalogCache.set(catalogCacheKey, scrubbed);
+            recordCreatorIndex(scrubbed.items, saved);
         }
         return scrubbed;
     } catch (error) {

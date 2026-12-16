@@ -1081,7 +1081,7 @@ record_missing_supplementary_asset() {
         [[ -n "$host" ]] || host="unknown-host"
     fi
 
-    # Working metadata belongs in models/_metadata/, not beside the user's
+    # Working metadata belongs in _metadata/, not beside the user's
     # archives. The ledger is keyed by model id so migration never has to
     # relocate it.
     local ledger_dir="${MODELS_ROOT:-${model_dir:-.}}/_metadata"
@@ -1701,6 +1701,17 @@ resolve_model_dir() {
         fi
     fi
 
+    # Malformed alpha.28 tree (<workspace>/models/<Creator>/<Model>): adopt an
+    # existing directory there so nothing re-downloads before the migration
+    # repairs the structure. New models never land here.
+    if [[ -d "$LEGACY_MODELS_ROOT" ]]; then
+        existing="$(find_alpha28_model_dir "$LEGACY_MODELS_ROOT" "$model_id")"
+        if [[ -n "$existing" ]]; then
+            printf '%s' "$existing"
+            return
+        fi
+    fi
+
     # New hierarchical layout: models/<Creator>/<Model>[_<id>]/.
     local new_dir
     new_dir="$(layout_resolve_model_dir "$MODELS_ROOT" "$model_id" "$json_file")"
@@ -1715,6 +1726,28 @@ resolve_model_dir() {
     printf '%s' "$preferred"
 }
 
+# Locates a model's directory inside the malformed alpha.28 tree
+# (<legacy models root>/<Creator>/<Model or Model_<id>>/model_<id>.json).
+find_alpha28_model_dir() { # $1 = legacy models root, $2 = model id
+    local root="$1" model_id="$2" creator="" model_dir=""
+    [[ -d "$root" ]] || return 0
+    shopt -s nullglob
+    for creator in "$root"/*/; do
+        creator="${creator%/}"
+        [[ -d "$creator" ]] || continue
+        case "${creator##*/}" in _*|.*) continue ;; esac
+        for model_dir in "$creator"/*/; do
+            model_dir="${model_dir%/}"
+            if compgen -G "$model_dir/model_${model_id}.json" > /dev/null; then
+                shopt -u nullglob
+                printf '%s' "$model_dir"
+                return 0
+            fi
+        done
+    done
+    shopt -u nullglob
+}
+
 # Lookup-only variant used by the progress scan: finds an EXISTING directory
 # for a model (new layout or legacy flat tree) without creating anything.
 resolve_existing_model_dir() { # $1 = model id, $2 = metadata json, $3 = name hint
@@ -1722,6 +1755,12 @@ resolve_existing_model_dir() { # $1 = model id, $2 = metadata json, $3 = name hi
     local json_file="$2"
     local name_hint="${3:-}"
     local candidate=""
+
+    candidate="$(find_alpha28_model_dir "$LEGACY_MODELS_ROOT" "$model_id")"
+    if [[ -n "$candidate" ]]; then
+        printf '%s' "$candidate"
+        return
+    fi
 
     if [[ -d "$LEGACY_STL_ROOT" ]]; then
         candidate="$LEGACY_STL_ROOT/$(build_model_folder_name "$json_file" "$model_id" "$name_hint")"
@@ -2670,6 +2709,21 @@ write_compact_model_json() {
         end;
     {
         name: (.name // ""),
+        # Creator identity is preserved through metadata processing: whatever
+        # shape the source used (nested creator/profile object or the flat
+        # creator_id/creator_name catalog fields) is normalized here so the
+        # archive layout can always resolve the real creator.
+        creator: (
+            (.creator_name // (.creator.name // "") // "") as $cn
+            | (.creator_username // (.creator.username // "") // "") as $cu
+            | ((.creator_id // (.creator.id // "") // "") | tostring) as $ci
+            | if ($cn == "" and $cu == "" and $ci == "")
+              then null
+              else { id: (if $ci == "" then null else $ci end),
+                     name: $cn,
+                     username: $cu }
+              end
+        ),
         description: (best_description as $d | if ($d | length) > 0 then $d else $cached_description end),
         tags: (
             (
@@ -3338,16 +3392,22 @@ echo -e "${CYAN}   Bulk Downloader — STL/ZIP (Enhanced Edition)        ${NC}"
 echo -e "${CYAN}========================================================${NC}"
 echo ""
 
-# Workspace layout roots. The legacy flat stl_files/ tree remains recognized
-# (and keeps receiving downloads for models that already live there) until
-# the user runs the explicit migration. Step-1 working metadata lives in
-# models/_metadata/ (new) with the legacy workspace root still searched.
+# Workspace layout roots. The configured workspace IS the archive root:
+# creator folders live directly under it, whatever the folder is named. The
+# legacy flat stl_files/ tree and the malformed alpha.28 models/ tree remain
+# recognized (and keep receiving downloads for models that already live
+# there) until the user runs the explicit migration. Step-1 working metadata
+# lives in _metadata/ (new) with the legacy workspace root and the alpha.28
+# alpha.28 models/_metadata location still searched.
 WORKSPACE_ROOT="$PWD"
-MODELS_ROOT="$WORKSPACE_ROOT/models"
+MODELS_ROOT="$WORKSPACE_ROOT"
 LEGACY_STL_ROOT="$WORKSPACE_ROOT/stl_files"
+LEGACY_MODELS_ROOT="$WORKSPACE_ROOT/models"
 declare -a METADATA_SEARCH_DIRS=("$MODELS_ROOT/_metadata" "$WORKSPACE_ROOT")
 if [[ -n "${MMF_METADATA_DIR:-}" && -d "$MMF_METADATA_DIR" ]]; then
     METADATA_SEARCH_DIRS=("$MMF_METADATA_DIR" "${METADATA_SEARCH_DIRS[@]}")
+elif [[ -d "$LEGACY_MODELS_ROOT/_metadata" ]]; then
+    METADATA_SEARCH_DIRS+=("$LEGACY_MODELS_ROOT/_metadata")
 fi
 
 # Validate cookie before doing anything else
@@ -3357,7 +3417,7 @@ if ! validate_cookie; then
 fi
 echo ""
 
-# Check if metadata is available (new layout models/_metadata/ or legacy root)
+# Check if metadata is available (_metadata/, legacy root or alpha.28 models/_metadata)
 metadata_found=0
 for metadata_dir in "${METADATA_SEARCH_DIRS[@]}"; do
     if ls "$metadata_dir"/model_*.json >/dev/null 2>&1; then
@@ -3422,7 +3482,7 @@ find_metadata_file_for_id() { # $1 = model id
     printf '%s' "$METADATA_VIEW/model_${id}.json"
 }
 
-# Count JSON files selected for this run. Metadata lives in models/_metadata/
+# Count JSON files selected for this run. Metadata lives in _metadata/
 # (new layout); the legacy workspace root is still read so older libraries
 # keep working until they are migrated.
 shopt -s nullglob
@@ -3651,7 +3711,7 @@ scan_facts=$($JQ_CMD -r '
 while IFS=$'\001' read -r scan_id scan_dl scan_img scan_name; do
     [[ -z "$scan_id" ]] && continue
     scan_index=$((scan_index + 1))
-    # The scan metadata file may live in models/_metadata/ (new layout) or the
+    # The scan metadata file may live in _metadata/ (new layout) or the
     # legacy workspace root; the sanitized view already exists either way.
     scan_json="$(find_metadata_file_for_id "$scan_id")"
     model_units=$(count_model_progress_units "$scan_json" "$scan_id" "$scan_dl" "$scan_img" "$scan_name")
@@ -3723,6 +3783,16 @@ for json_file in "${model_json_files[@]}"; do
     mkdir -p "$MODEL_STL_DIR"
     if [[ "$final_model_dir" != "model_${model_id}" ]]; then
         echo -e "  ${CYAN}Using folder: ${final_model_dir}${NC}"
+    fi
+    # Explicit diagnostic whenever the creator genuinely could not be
+    # determined from metadata AND the authenticated catalog index. Resolved
+    # here in the parent shell: layout_resolve_model_dir runs inside command
+    # substitution, where globals cannot propagate.
+    LAYOUT_CREATOR_SOURCE=""
+    creator_dir_name=""
+    layout_creator_from_metadata "$json_file" "$model_id" creator_dir_name
+    if [[ "${LAYOUT_CREATOR_SOURCE:-}" == "unknown" ]]; then
+        echo -e "  ${YELLOW}[META] Creator could not be determined for model $model_id (no creator field in metadata, none in _metadata/creator_index.json); using 'Unknown Creator'.${NC}"
     fi
     model_file_successful_downloads=0
     model_assets_complete=0

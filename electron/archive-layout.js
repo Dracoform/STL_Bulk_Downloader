@@ -49,15 +49,17 @@ function sanitizeDisplayFolderName(name) {
     return cleaned;
 }
 
-// Workspace-level well-known directories.
+// Workspace-level well-known directories. The configured workspace IS the
+// archive root: creator folders live directly under it, whatever the
+// workspace folder happens to be named.
 function modelsPath(workspace) {
-    return path.join(workspace, "models");
+    return workspace;
 }
 function metadataPath(workspace) {
-    return path.join(workspace, "models", "_metadata");
+    return path.join(workspace, "_metadata");
 }
 function historyDirPath(workspace) {
-    return path.join(workspace, "models", "_downloaded");
+    return path.join(workspace, "_downloaded");
 }
 
 // True when a directory is a model directory of the given id: it contains the
@@ -143,15 +145,53 @@ function hasAnyModelStamp(dir) {
     }
 }
 
-// Recognized model ids on disk, scanning BOTH layouts under one workspace:
-//   legacy: <ws>/stl_files/<id>_<name>/ containing any .zip
-//   new:    <ws>/models/<Creator>/<Model>/ containing a model_<id>.json and
-//           an archive under STL/ (or at the model dir root, legacy-mixed)
+// Recognized model ids on disk, scanning ALL layouts under one workspace:
+//   archive root: <ws>/<Creator>/<Model>/ with a model_<id>.json stamp and an
+//                 archive under STL/ (or at the model dir root, legacy-mixed)
+//   legacy flat:  <ws>/stl_files/<id>_<name>/ containing any .zip
+//   alpha.28:     <ws>/models/<Creator>/<Model>/ (pre-repair tree)
 function scanModelIdsOnDisk(workspace) {
     const ids = new Set();
     let incomplete = 0;
     const stlRoot = path.join(workspace, "stl_files");
-    const modelsRoot = modelsPath(workspace);
+
+    const scanCreatorTree = (root, skipSelf) => {
+        try {
+            for (const creator of fs.readdirSync(root, { withFileTypes: true })) {
+                if (!creator.isDirectory()) continue;
+                if (creator.name.startsWith("_") || creator.name.startsWith(".")) continue;
+                if (skipSelf.has(creator.name)) continue;
+                const creatorDir = path.join(root, creator.name);
+                let modelDirs = [];
+                try {
+                    modelDirs = fs.readdirSync(creatorDir, { withFileTypes: true });
+                } catch (_error) {
+                    continue;
+                }
+                for (const model of modelDirs) {
+                    if (!model.isDirectory()) continue;
+                    const modelDir = path.join(creatorDir, model.name);
+                    const stamp = /^model_(\d+)\.json$/.exec(
+                        (fs.readdirSync(modelDir).find((f) => /^model_\d+\.json$/.test(f)) || "")
+                    );
+                    if (!stamp) continue;
+                    try {
+                        const stlDir = path.join(modelDir, "STL");
+                        const hasArchive = [
+                            ...(fs.existsSync(stlDir) ? fs.readdirSync(stlDir) : []),
+                            ...fs.readdirSync(modelDir).filter((f) => f.toLowerCase().endsWith(".zip"))
+                        ].some((f) => f.toLowerCase().endsWith(".zip"));
+                        if (hasArchive) ids.add(parseInt(stamp[1], 10));
+                        else incomplete += 1;
+                    } catch (_error) {
+                        incomplete += 1;
+                    }
+                }
+            }
+        } catch (_error) {
+            // no tree at this level
+        }
+    };
 
     try {
         for (const entry of fs.readdirSync(stlRoot, { withFileTypes: true })) {
@@ -171,39 +211,10 @@ function scanModelIdsOnDisk(workspace) {
         // no legacy tree
     }
 
-    try {
-        for (const creator of fs.readdirSync(modelsRoot, { withFileTypes: true })) {
-            if (!creator.isDirectory() || creator.name.startsWith("_") || creator.name.startsWith(".")) continue;
-            const creatorDir = path.join(modelsRoot, creator.name);
-            let modelDirs = [];
-            try {
-                modelDirs = fs.readdirSync(creatorDir, { withFileTypes: true });
-            } catch (_error) {
-                continue;
-            }
-            for (const model of modelDirs) {
-                if (!model.isDirectory()) continue;
-                const modelDir = path.join(creatorDir, model.name);
-                const stamp = /^model_(\d+)\.json$/.exec(
-                    (fs.readdirSync(modelDir).find((f) => /^model_\d+\.json$/.test(f)) || "")
-                );
-                if (!stamp) continue;
-                try {
-                    const stlDir = path.join(modelDir, "STL");
-                    const hasArchive = [
-                        ...(fs.existsSync(stlDir) ? fs.readdirSync(stlDir) : []),
-                        ...fs.readdirSync(modelDir).filter((f) => f.toLowerCase().endsWith(".zip"))
-                    ].some((f) => f.toLowerCase().endsWith(".zip"));
-                    if (hasArchive) ids.add(parseInt(stamp[1], 10));
-                    else incomplete += 1;
-                } catch (_error) {
-                    incomplete += 1;
-                }
-            }
-        }
-    } catch (_error) {
-        // no models tree
-    }
+    // The archive root itself (creator folders live directly under the
+    // workspace) plus the alpha.28 pre-repair tree one level down.
+    scanCreatorTree(workspace, new Set(["stl_files", "models"]));
+    scanCreatorTree(path.join(workspace, "models"), new Set());
 
     return { ids: [...ids].sort((a, b) => a - b), incomplete };
 }
