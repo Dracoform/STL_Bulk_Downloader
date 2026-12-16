@@ -276,8 +276,13 @@
                 <input id="minFreeDiskSpace" type="range" min="5" max="100" step="5" value="10">
                 <span id="minFreeDiskSpaceValue">10 GB</span>
                 <span id="workspaceFreeSpace" class="hint"></span>
-                <p class="hint">The download pauses safely before consuming this reserve and resumes
-                   automatically when space is available. Completed assets are always kept.</p>
+                <label class="checkline" for="archiveModeCheck">
+                    <input id="archiveModeCheck" type="checkbox">
+                    Archive Mode (resume after freeing disk space)
+                </label>
+                <p class="hint">When free space reaches the reserve: with Archive Mode the download
+                   pauses and you can resume after freeing space; without it, the download stops and
+                   you start again manually. Completed assets are always kept.</p>
             </div>
 
             <div class="run-grid">
@@ -364,5 +369,16 @@
     </div>
 
     <script src="app.js"></script>
+<div id="diskSpaceModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="diskModalTitle">
+    <div class="modal-box">
+        <h3 id="diskModalTitle">Download stopped</h3>
+        <p id="diskModalMessage">Downloads have been stopped due to insufficient disk space. All completed downloads have been preserved.</p>
+        <p id="diskModalSpace" class="hint"></p>
+        <div class="modal-actions">
+            <button id="diskModalStop" type="button" class="btn btn-secondary">Stop</button>
+            <button id="diskModalOk" type="button" class="btn btn-primary">OK</button>
+        </div>
+    </div>
+</div>
 </body>
 </html>

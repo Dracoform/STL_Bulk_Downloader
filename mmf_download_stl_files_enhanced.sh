@@ -555,28 +555,27 @@ ensure_min_free_space() {
     return 0
 }
 
-# Pauses safely while free space is below the configured reserve: completed
-# assets and ledger entries are preserved, and the run resumes automatically
-# once sufficient space is available. Insufficient disk space is a
-# recoverable condition, never a failed model.
-wait_for_disk_space() {
+# Stops (or, in Archive Mode, pauses) the run safely when free space reaches
+# the configured reserve. There is NO background polling or automatic
+# resumption: resuming is always an explicit user decision in the
+# application. Completed assets, archives, metadata and ledger entries are
+# preserved; exit code 7 tells the application the run stopped for disk
+# space — a recoverable condition, never a failed model.
+stop_for_disk_space() {
     local probe_path="$1"
     local context="$2"
-    local notified=0
-    while ! ensure_min_free_space "$probe_path" "$MIN_FREE_SPACE_MB" "$context"; do
-        if [[ "$notified" -eq 0 ]]; then
-            echo -e "${YELLOW}[DISK] Free space is below the configured reserve (${MIN_FREE_SPACE_GB} GB). Pausing before ${context}.${NC}"
-            echo -e "${CYAN}  Completed assets are preserved. Free up space or raise the reserve in settings; the run resumes automatically.${NC}"
-            emit_progress_event "{\"step\":\"assets\",\"event\":\"disk-wait\"}"
-            notified=1
-        fi
-        sleep 60
-    done
-    if [[ "$notified" -eq 1 ]]; then
-        echo -e "${GREEN}[DISK] Sufficient free space available again; resuming.${NC}"
-        emit_progress_event "{\"step\":\"assets\",\"event\":\"disk-resumed\"}"
+    if ensure_min_free_space "$probe_path" "$MIN_FREE_SPACE_MB" "$context"; then
+        return 0
     fi
-    return 0
+    echo -e "${YELLOW}[DISK] Free space is below the configured reserve (${MIN_FREE_SPACE_GB} GB) — ${context}.${NC}"
+    if [[ "$MMF_ARCHIVE_MODE" == "1" ]]; then
+        echo -e "${CYAN}  Archive Mode: the download is paused. Completed assets are preserved; the application will ask to resume after space is freed.${NC}"
+        emit_progress_event "{\"step\":\"assets\",\"event\":\"disk-paused\"}"
+    else
+        echo -e "${CYAN}  The download is stopped. Completed assets are preserved; free up space (or raise the reserve in settings) and start another run.${NC}"
+        emit_progress_event "{\"step\":\"assets\",\"event\":\"disk-stopped\"}"
+    fi
+    exit 7
 }
 
 format_bytes_human() {
@@ -721,7 +720,7 @@ ensure_model_download_plan() {
     fi
 
     log_disk_context "$probe_path" "before downloading model $model_id" "$required_mb"
-    wait_for_disk_space "$probe_path" "before downloading model $model_id"
+    stop_for_disk_space "$probe_path" "before downloading model $model_id"
 }
 
 ensure_file_download_space() {
@@ -738,7 +737,7 @@ ensure_file_download_space() {
         log_disk_context "$probe_path" "before downloading $filename (size unknown in metadata)" "$required_mb"
     fi
 
-    wait_for_disk_space "$probe_path" "before downloading $filename"
+    stop_for_disk_space "$probe_path" "before downloading $filename"
 }
 
 disk_space_is_low() {
@@ -2676,7 +2675,7 @@ download_model_images() {
                 # not die at model 178 over a thumbnail. The model's archive,
                 # which is the part that matters, is already safe.
                 if disk_space_is_low "$(dirname "$output_path")"; then
-                    abort_write_failure "downloading image $(basename "$output_path")" "$(dirname "$output_path")"
+                    stop_for_disk_space "$(dirname "$output_path")" "writing image $(basename "$output_path")"
                 fi
                 images_unwritable=$((images_unwritable + 1))
                 echo -e "  ${YELLOW}[SKIP] Could not write image $(basename "$output_path") (curl exit 23); disk is fine, so continuing${NC}"
@@ -2937,7 +2936,7 @@ compress_non_json_assets() {
     # Expansion stages the payload alongside the sources before the archive is
     # written, so budget for roughly twice the raw payload.
     if ! ensure_compress_free_space "$model_dir" "creating ZIP archive for model $model_id" "$((input_bytes * 2))"; then
-        wait_for_disk_space "$model_dir" "creating ZIP archive for model $model_id"
+        stop_for_disk_space "$model_dir" "creating ZIP archive for model $model_id"
     fi
 
     payload_dir="${model_dir}/.p"
@@ -3189,7 +3188,7 @@ echo -e "${BLUE}Output folders: $FOLDER_NAMING_FORMAT (readable names; legacy mo
 echo -e "${CYAN}Disk checks: ${MIN_FREE_SPACE_MB} MB minimum; uses MMF metadata file sizes when available${NC}"
 
 if ! ensure_min_free_space "." "$MIN_FREE_SPACE_MB" "before starting download loop"; then
-    wait_for_disk_space "." "before starting download loop"
+    stop_for_disk_space "." "before starting download loop"
 fi
 
 # TEST MODE - Download just one file to verify everything works
@@ -3272,6 +3271,9 @@ if [[ "$TEST_MODE" == true ]]; then
         if [[ "$DOWNLOAD_LAST_CURL_EXIT" -eq 23 ]]; then
             rm -f "$test_file" "${test_file}.part"
             emit_progress_event "{\"step\":\"test\",\"event\":\"failed\"}"
+            if disk_space_is_low "."; then
+                stop_for_disk_space "." "running test mode download"
+            fi
             abort_write_failure "running test mode download" "$(dirname "$test_file")"
         fi
 
@@ -3329,7 +3331,6 @@ successful_downloads=0
 skipped_downloads=0
 models_zip_created=0
 bytes_downloaded=0
-disk_write_retries=0
 consecutive_failures=0
 images_unwritable=0
 images_missing=0
@@ -3434,7 +3435,6 @@ for json_file in "${model_json_files[@]}"; do
     model_assets_complete=0
     whole_model_ok=0
     model_blocked_by_policy=0
-    disk_write_retries=0
     existing_assets_archive=""
 
     if model_assets_already_archived "$model_dir" "$json_file" "$model_id"; then
@@ -3616,14 +3616,11 @@ for json_file in "${model_json_files[@]}"; do
 
                 if [[ "$DOWNLOAD_LAST_CURL_EXIT" -eq 23 ]]; then
                     rm -f "$output_file" "${output_file}.part" "$DOWNLOAD_LAST_TMP_FILE"
-                    disk_write_retries=$((disk_write_retries + 1))
-                    if [[ "$disk_write_retries" -le 3 ]]; then
-                        emit_asset_progress_unit "$model_id" "file" "disk-wait"
-                        echo -e "  ${YELLOW}[DISK] Write failed while downloading $(basename "$output_file"); pausing for free space (attempt $disk_write_retries of 3).${NC}"
-                        wait_for_disk_space "$model_dir" "retrying $(basename "$output_file")"
-                        continue
-                    fi
                     emit_asset_progress_unit "$model_id" "file" "failed"
+                    if disk_space_is_low "$model_dir"; then
+                        # Recoverable: below the reserve. Stop/pause for the user.
+                        stop_for_disk_space "$model_dir" "writing $(basename "$output_file")"
+                    fi
                     abort_write_failure "downloading file $(basename "$output_file")" "$model_dir"
                 fi
 

@@ -177,6 +177,7 @@ const DEFAULT_SETTINGS = {
     },
     testModeCheck: true,
     minFreeDiskSpaceGb: 10,
+    archiveMode: false,
     autoBatchEnabled: false,
     autoBatchPauseMinutes: 20,
     autoBatchSubfolders: true,
@@ -258,6 +259,7 @@ function sanitizeSettings(raw) {
         minFreeDiskSpaceGb: Number.isFinite(Number(source.minFreeDiskSpaceGb))
             ? Math.max(5, Math.min(100, Math.round(Number(source.minFreeDiskSpaceGb) / 5) * 5))
             : DEFAULT_SETTINGS.minFreeDiskSpaceGb,
+        archiveMode: typeof source.archiveMode === "boolean" ? source.archiveMode : DEFAULT_SETTINGS.archiveMode,
         // This function rebuilds the object from a fixed key list, so anything
         // missing here is dropped on save no matter what the renderer sent.
         autoBatchEnabled: typeof source.autoBatchEnabled === "boolean"
@@ -549,7 +551,10 @@ function getRateLimitEnv() {
         MMF_IMAGE_DELAY_SEC: String(RATE_LIMITS.imageDelaySec),
         // Configurable disk reserve (GB, 5-100, default 10). Metadata file
         // sizes are advisory estimates and never acceptance criteria.
-        MMF_MIN_FREE_SPACE_GB: String(settings.minFreeDiskSpaceGb)
+        MMF_MIN_FREE_SPACE_GB: String(settings.minFreeDiskSpaceGb),
+        // Archive Mode: the pipeline pauses on low disk and the application
+        // asks the user to resume; otherwise it stops for the session.
+        MMF_ARCHIVE_MODE: settings.archiveMode ? "1" : "0"
     };
 }
 
@@ -1832,6 +1837,10 @@ function startProcessRun(plan) {
         // least one model (see the worker's summary). It must be reported as
         // an explicit partial result — never as overall success.
         const partial = code === 5;
+        // Exit 7 = the run stopped (or, in Archive Mode, paused) because free
+        // disk space reached the configured reserve. Recoverable, never a
+        // failure; resuming is always an explicit user decision.
+        const diskStopped = code === 7;
         emitWorkflowState(runRecord.stopRequested
             ? { type: "stopped", runId, code, signal }
             : {
@@ -1840,6 +1849,7 @@ function startProcessRun(plan) {
                 code,
                 signal,
                 partial,
+                diskStopped,
                 ...(originals?.finish(code) || { success: code === 0 || code === 5 })
             });
     }

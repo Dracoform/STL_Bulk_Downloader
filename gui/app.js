@@ -43,6 +43,13 @@ const elements = {
     minFreeDiskSpace: document.getElementById("minFreeDiskSpace"),
     minFreeDiskSpaceValue: document.getElementById("minFreeDiskSpaceValue"),
     workspaceFreeSpace: document.getElementById("workspaceFreeSpace"),
+    archiveModeCheck: document.getElementById("archiveModeCheck"),
+    diskSpaceModal: document.getElementById("diskSpaceModal"),
+    diskModalTitle: document.getElementById("diskModalTitle"),
+    diskModalMessage: document.getElementById("diskModalMessage"),
+    diskModalSpace: document.getElementById("diskModalSpace"),
+    diskModalStop: document.getElementById("diskModalStop"),
+    diskModalOk: document.getElementById("diskModalOk"),
     autoLoadMyIdsBtn: document.getElementById("autoLoadMyIdsBtn"),
     resetBatchProgressBtn: document.getElementById("resetBatchProgressBtn"),
     clearCatalogBtn: document.getElementById("clearCatalogBtn"),
@@ -145,7 +152,7 @@ let categorySelectionMap = new Map();
 const MODEL_LIST_UI_PAGE_SIZE = 20;
 const CATALOG_LOAD_MODES = ["listing", "library", "creator"];
 const BATCH_SIZE_OPTIONS = ["10", "25", "50", "100", "all"];
-const BATCH_STATUS_OPTIONS = ["idle", "running", "completed", "partial", "failed", "interrupted"];
+const BATCH_STATUS_OPTIONS = ["idle", "running", "completed", "partial", "stopped", "failed", "interrupted"];
 const DOWNLOAD_HISTORY_LIMIT = 20;
 let modelListUiPage = 1;
 let modelSearchQuery = "";
@@ -2312,6 +2319,7 @@ function getSettingsSnapshot() {
         batchProgress: getBatchProgressSnapshot(),
         testModeCheck: elements.testModeCheck.checked,
         minFreeDiskSpaceGb: Number(elements.minFreeDiskSpace.value),
+        archiveMode: elements.archiveModeCheck.checked,
         autoBatchEnabled: elements.autoBatchCheck ? elements.autoBatchCheck.checked : false,
         autoBatchPauseMinutes: elements.autoBatchPause
             ? Math.max(0, parseInt(elements.autoBatchPause.value, 10) || 0)
@@ -2371,6 +2379,7 @@ function applySettingsToForm(settings) {
     elements.minFreeDiskSpace.value = String(Number.isFinite(Number(settings.minFreeDiskSpaceGb))
         ? Math.max(5, Math.min(100, Math.round(Number(settings.minFreeDiskSpaceGb) / 5) * 5))
         : 10);
+    elements.archiveModeCheck.checked = settings.archiveMode === true;
     elements.minFreeDiskSpaceValue.textContent = `${elements.minFreeDiskSpace.value} GB`;
     elements.minFreeDiskSpace.addEventListener("input", () => {
         elements.minFreeDiskSpaceValue.textContent = `${elements.minFreeDiskSpace.value} GB`;
@@ -3768,6 +3777,85 @@ function recoverInterruptedBatchState() {
     scheduleSettingsSave();
 }
 
+
+// Low-disk-space modal. Never resumes on its own: "OK" rechecks the actual
+// free space and only then resumes; "Stop" ends the batch safely.
+function showDiskSpaceModal({ paused }) {
+    return new Promise((resolve) => {
+        const overlay = elements.diskSpaceModal;
+        if (!overlay) { resolve("stop"); return; }
+        elements.diskModalTitle.textContent = paused ? "Download paused" : "Download stopped";
+        elements.diskModalMessage.textContent = paused
+            ? "Downloads have been halted due to low disk space. Please free up space and press OK to continue."
+            : "Downloads have been stopped due to insufficient disk space. All completed downloads have been preserved.";
+        elements.diskModalStop.classList.toggle("hidden", !paused);
+        const reserveGb = Number(elements.minFreeDiskSpace.value);
+        const updateSpace = async () => {
+            let line = `Configured reserve: ${reserveGb} GB.`;
+            try {
+                const ws = await mmfDesktopApi.checkWorkspace({ path: getActiveDownloadsPath() });
+                if (Number.isFinite(ws?.freeBytes)) {
+                    line += ` Available on this volume: ${(ws.freeBytes / 1024 ** 3).toFixed(1)} GB.`;
+                }
+            } catch (_error) { /* display only */ }
+            elements.diskModalSpace.textContent = line;
+            return ws;
+        };
+        const cleanup = () => {
+            overlay.classList.add("hidden");
+            elements.diskModalOk.removeEventListener("click", onOk);
+            elements.diskModalStop.removeEventListener("click", onStop);
+        };
+        const onOk = async () => {
+            if (!paused) { cleanup(); resolve("ok"); return; }
+            elements.diskModalOk.disabled = true;
+            const ws = await updateSpace();
+            elements.diskModalOk.disabled = false;
+            const reserveBytes = reserveGb * 1024 ** 3;
+            if (Number.isFinite(ws?.freeBytes) && ws.freeBytes > reserveBytes) {
+                cleanup();
+                resolve("ok");
+            }
+            // Insufficient space: the modal stays open with the updated figure.
+        };
+        const onStop = () => { cleanup(); resolve("stop"); };
+        elements.diskModalOk.addEventListener("click", onOk);
+        elements.diskModalStop.addEventListener("click", onStop);
+        overlay.classList.remove("hidden");
+        updateSpace();
+    });
+}
+
+function handleDiskStoppedOutcome(outcome) {
+    const archiveMode = elements.archiveModeCheck.checked;
+    appendRunLog(archiveMode
+        ? "[pipeline] Free disk space reached the configured reserve — download paused."
+        : "[pipeline] Free disk space reached the configured reserve — download stopped. All completed downloads are preserved.", "stderr");
+    if (!archiveMode) {
+        setRunStatus("Download stopped: insufficient disk space. All completed downloads are preserved.", "warn");
+        finalizeBatchPipelineFailure("Download stopped: insufficient disk space. All completed downloads have been preserved.", "stopped");
+        return;
+    }
+    // Archive Mode: pause, ask, and only resume after explicit confirmation
+    // AND an actual free-space recheck.
+    (async () => {
+        while (true) {
+            const decision = await showDiskSpaceModal({ paused: true });
+            if (decision === "stop") {
+                setRunStatus("Download stopped by user after low-disk pause. Completed downloads are preserved.", "warn");
+                finalizeBatchPipelineFailure("Download stopped after a low-disk pause. All completed downloads have been preserved.", "stopped");
+                return;
+            }
+            // "OK" was pressed and the modal only closes when actual free
+            // space is above the reserve: resume the interrupted batch.
+            appendRunLog("[pipeline] Sufficient disk space available — resuming the interrupted batch.");
+            setRunStatus("Resuming after low-disk pause.", "ok");
+            executePipeline();
+            return;
+        }
+    })();
+}
+
 async function executePipeline(sessionRevision = managedSession.revision) {
     if (sessionRevision !== managedSession.revision) return;
     if (!mmfDesktopApi || !mmfDesktopApi.startWorkflowStep) {
@@ -3904,6 +3992,10 @@ async function executePipeline(sessionRevision = managedSession.revision) {
                     finalizeBatchPipelineFailure(message);
                     return;
                 }
+            }
+            if (outcome.type === "completed" && outcome.diskStopped) {
+                handleDiskStoppedOutcome(outcome);
+                return;
             }
             if (outcome.type === "completed" && outcome.partial && !outcome.stopRequested) {
                 // Exit 5: required assets are missing for at least one model.

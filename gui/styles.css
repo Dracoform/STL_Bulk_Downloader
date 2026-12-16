@@ -1431,3 +1431,32 @@ details.panel[open] > summary {
     flex-basis: 100%;
     margin: 4px 0 0;
 }
+
+
+/* Low-disk-space modal */
+.modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(10, 12, 16, 0.72);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 1000;
+}
+.modal-overlay.hidden { display: none; }
+.modal-box {
+    background: var(--panel, #171b22);
+    color: inherit;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 10px;
+    padding: 1.25rem 1.5rem;
+    max-width: 30rem;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.5);
+}
+.modal-box h3 { margin-top: 0; }
+.modal-actions {
+    display: flex;
+    gap: 0.6rem;
+    justify-content: flex-end;
+    margin-top: 1rem;
+}
