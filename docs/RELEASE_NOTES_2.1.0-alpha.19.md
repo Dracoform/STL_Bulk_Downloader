@@ -1,120 +1,104 @@
-# Bulk Downloader 2.1.0-alpha.18 (Windows x64, development prerelease)
+# Bulk Downloader 2.1.0-alpha.19 (Windows x64, development prerelease)
 
-Alpha.17 acceptance testing failed on workspace authorization, Creator ZIP
-downloads and cached-metadata handling. This release changes the workspace
-architecture, adds automatic metadata repair, isolates endpoint-specific
-failures, and completes the transfer diagnostics. **The Creator ZIP download
-mechanism is still NOT fixed** — see "Open item: Creator ZIP downloads" for
-what is needed to close it. No authentication changes; all existing security
-controls are retained.
+Alpha.18 acceptance narrowed the Creator-ZIP failure to the URL lifecycle:
+the transfer never happened — the route was already destroyed inside the
+metadata pipeline. This release identifies and fixes the exact destruction
+point. All alpha.18 architectural improvements (configured-workspace trust
+model, metadata auto-repair, per-model failure isolation, full transfer
+diagnostics) are retained unchanged, as are all security controls.
 
-## Changed: workspace architecture — the configured workspace is the trust anchor
+## Root cause: the metadata redaction boundary destroyed Creator-ZIP routes
 
-The picker-grant architecture is removed. It repeatedly blocked a valid,
-writable, previously configured directory behind an application-specific
-authorization ritual, which is the opposite of what a backup tool should do.
+The URL lifecycle, stage by stage:
 
-- A workspace is established through trusted application-level user
-  interaction: **manually entered paths and picker-selected paths are
-  equivalent.** The main process validates the path before every use:
-  absolute canonical path, existing real directory, writability, volume-root
-  rejection, and top-level link/junction safety.
-- A previously configured workspace is restored and usable at startup with
-  **zero additional interaction**. If validation fails, the actual
-  filesystem reason is reported (does not exist / not writable / unsafe
-  path), never a generic "not authorized" list.
-- The custom grant-persistence layer (`workspace-grants.json`) is deleted —
-  the saved workspace configuration itself is the persistent state. No
-  migration layer is added.
-- Workspace containment is retained: untrusted renderer IPC, remote content
-  and downloaded metadata cannot move filesystem operations outside the
-  configured workspace. Path traversal protection, symlink/junction safety,
-  safe archive extraction, destination validation and credential isolation
-  are all unchanged.
+1. **Raw MMF metadata** — MMF delivers creator-ZIP routes as scheme-less
+   references (`www.myminifactory.com/…`, `download/…`), unusable as URLs.
+2. **JS sanitization** (`electron/mmf-metadata.js`) — preserved the route.
+3. **Shell sanitization (`mmf-metadata.jq`) — THE DESTRUCTION POINT.** This
+   filter is applied by Step 1 (`sanitize_metadata_file`) AND by the Step 2
+   preflight. It redacted **every URL carrying a query parameter** except
+   the canonical STL route — so creator-ZIP asset routes became
+   `[URL redacted]` in every cached metadata file, fresh or old.
+4. **Local persistence** — the redaction placeholder is what got stored.
+5. **Asset URL extraction** — `decode_download_url`'s printability check
+   rejects the placeholder's brackets and substitutes the sentinel
+   `invalid-url`.
+6. **Normalization (alpha.18)** — the new resolver then *masked* the
+   sentinels into plausible first-party routes, producing the misleading
+   `missing-scoped-cookie (route=mmf-account)` instead of the truth.
+7. **Destination classification / HTTP** — never reached for these files.
 
-## Changed: pipeline failure isolation
+## Fixes
 
-- An HTML response on an otherwise-working session is classified as an
-  **endpoint-specific failure**: the affected model is marked incomplete and
-  the run continues with the remaining models. It no longer counts toward
-  the consecutive-failure stop.
-- Only login pages and transport failures count as possible global session
-  problems and can stop the pipeline.
-- A failed Step 2 Test no longer aborts the batch: authentication is verified
-  separately, so the full run continues with per-model isolation.
-- Zero-payload resume is retained: a fully complete batch is reconciled
-  before any transfer, in test mode and in the full run.
+- **`mmf-metadata.jq`**: URLs on MMF-controlled hosts
+  (`*.myminifactory.com`) are now preserved **including their query** —
+  they are the functional transfer routes for creator-ZIP assets and the
+  metadata file is local user data. Third-party URLs, signature-style
+  tokens (`sig`/`exp`/`token`/`x-amz-signature`/`access_token` — signed
+  asset links stay runtime-only and are never written to metadata),
+  encoded/nested credential patterns and session secrets are still
+  redacted exactly as before. Verified: canonical STL routes, plain MMF
+  ZIP routes and non-credential queries are kept; signed dlcc links,
+  third-party URLs and cookie strings are still redacted.
+- **`electron/mmf-metadata.js`**: the JS sanitizer aligned with the same
+  rule.
+- **RFC 3986 reference resolution** (`normalizeAssetUrl`): scheme-less
+  (`www.myminifactory.com/…`, `download/…`), scheme-relative and
+  host-relative references are resolved against the first-party origin —
+  at metadata time AND at the transfer boundary, healing any cached
+  metadata in place. No endpoint is invented; only the reference base is
+  applied, and the destination policy still classifies every transfer.
+- **Sentinels are never normalized**: `[URL redacted]` and `invalid-url`
+  are reported as lost routes (with structural facts), never disguised as
+  usable URLs.
+- **Repair validation**: a metadata refresh only counts as repaired when
+  the replacement actually carries usable routes; otherwise the run
+  reports the structural facts (`present/isString/empty/shape/hasQuery/
+  length`) and the browser-trace request stands.
 
-## New: automatic, non-destructive metadata repair
+## Diagnostics
 
-Metadata is treated as a regenerable cache:
+URL lifecycle facts are now logged at the transfer boundary
+(`[MMF] URL lifecycle diagnostics: present=… isString=… empty=… shape=…
+hasQuery=… length=… normalizedParseable=… stage=…`) — shapes only, never
+URL text, query values or credentials.
 
-- Step 1 detects cached metadata whose Creator-ZIP routes were damaged by
-  earlier versions (collapsed to the canonical query route, redacted, or
-  left relative), refreshes the metadata for the affected model id only,
-  validates the replacement, and replaces the cache — **existing verified
-  archives, assets, images and ledger entries are preserved.**
-- The repair is bounded (one refresh per run per model) and reported in the
-  runtime log (`Metadata refreshed (repaired Creator-ZIP routes): N`).
-- No manual deletion of model folders or metadata files is required.
+## Transfer accounting (alpha.18 findings)
 
-## New: full sanitized transfer diagnostics
+- Images are counted as attempted transfers only when actually
+  transferred — skips no longer inflate `Failed transfers`.
+- Local archive counters unified: `Archives created locally from
+  downloaded files`, `Archives reused (model already complete, zipped
+  locally)`, alongside the whole-model archive counters.
 
-Every account transfer now logs
-`[MMF] Transfer diagnostics: route=<class> status=<code> contentType=<mime> contentDisposition=<attachment|inline|none> hops=<n>`.
-HTML response bodies are classified (login page vs. other HTML) to
-distinguish global session failures from endpoint-specific failures. No
-cookies, credentials, JWTs or signed query values are ever logged.
+## Transfer test
 
-## Statistics
+The redundant single-file test is now opt-in (unchecked by default):
+authentication is verified independently, so the default pipeline runs
+Step 1 → Step 2 Full directly. The `--test` mode remains available.
 
-Added `Payload downloaded this run: <size>` and
-`Metadata refreshed (repaired Creator-ZIP routes): N` to the summaries. The
-separated counters from alpha.17 (new transfers / skipped / failed /
-archives created / archives reused) are unchanged.
+## Known open item: base-cobble.stl size discrepancy
 
-## Open item: Creator ZIP downloads — NOT fixed, live evidence required
-
-Creator ZIPs still return HTML pages on their original routes (alpha.17
-live evidence: `route=initial status=200` with an HTML body). Per the
-remediation directive, **no further speculative routing change was
-implemented.** Closing this requires establishing the actual browser
-download mechanism for a Creator ZIP under an authorized session. Precise
-sanitized-trace instructions (no cookies, no signed query values needed):
-
-1. Open MyMiniFactory in Chrome/Edge, sign in, and open model 221153
-   (Female Reaper Northern).
-2. Press F12 → **Network** tab → check "Preserve log".
-3. Click the download for `Northem_FemaleReaper.zip` and let it start.
-4. In the request list, find the request that returned the ZIP (large size,
-   `application/zip` or `application/octet-stream`).
-5. Right-click it → Copy → **Copy as cURL (bash)**, then REDACT before
-   sending: remove every `-H 'cookie: …'` header and strip all query
-   parameter **values** (keep parameter names, e.g. `?exp=…&sig=…`).
-6. Also note for the first request in the chain: HTTP method, host + path,
-   status, content type, content-Disposition, and each redirect Location
-   (host + path only, query values stripped).
-
-With that trace, the destination policy can be scoped to the observed,
-verified route precisely — without broadening the allowlist.
+Metadata says 142,132,084 bytes; the transfer delivers 10,215,484 bytes;
+the file is a structurally valid STL. This needs the authorized browser
+comparison from the trace request (download the same file in a browser,
+compare byte size) to determine whether the metadata is stale or the
+endpoint serves a different revision. It is tracked, reported, and does
+not silently pass validation.
 
 ## Verification
 
-Full offline suite: 19 node suites (94 assertions) + 3 shell suites — all
-exit 0; `bash -n` on both pipeline scripts; Windows CI green including the
-real-Electron preload runtime smoke. Verified offline: workspace validation
-semantics (configured-workspace containment, manual-vs-picker equivalence),
-metadata-repair detection against alpha.15/16/17 metadata shapes, HTML
-classification, and per-model isolation wiring. NOT verified (requires
-live MMF): the actual Creator ZIP download mechanism.
+Full offline suite: 20 node suites (96 assertions — including the
+redaction-boundary, RFC 3986 resolution and sentinel regression tests) +
+3 shell suites — all exit 0; `bash -n` on both pipeline scripts; Windows
+CI green including the real-Electron preload runtime smoke.
 
-## Known limitations
-
-- Creator ZIP downloads remain broken pending the sanitized browser trace
-  described above. Affected models are marked incomplete and the rest of
-  the batch completes.
-- Test assets are not yet reused between Step 2 Test and the full run.
-- Per-model "not attempted" accounting is not yet reported separately.
+Verified offline: the redaction boundary keeps MMF routes and redacts
+third-party/signed/secret values; scheme-less references resolve; sentinels
+stay unusable; metadata repair validates its replacement. NOT verified
+(requires live MMF): whether the preserved creator-ZIP routes actually
+transfer ZIP payloads — the sanitized browser trace remains the requested
+evidence if the next live run still fails.
 
 ## Fixed: the workspace stays authorized across restarts
 
@@ -315,7 +299,7 @@ this release, generated by the build workflow from the final artifacts.
 Verify before running (the installer name contains spaces):
 
 ```powershell
-Get-FileHash ".\Bulk Downloader Setup 2.1.0-alpha.18.exe" | Format-List
+Get-FileHash ".\Bulk Downloader Setup 2.1.0-alpha.19.exe" | Format-List
 ```
 
 ## Install notes
