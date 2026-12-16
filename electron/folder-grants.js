@@ -37,6 +37,7 @@ function plainKind(stat, kind) {
 
 function createFolderGrants() {
     const roots = new Map();
+    let configuredWorkspace = null;
 
     function grant(selected) {
         const requested = absolutePath(selected);
@@ -50,9 +51,53 @@ function createFolderGrants() {
         return physical;
     }
 
+    // The configured workspace is the trust anchor: the user establishes it
+    // through trusted application-level interaction (manual entry or the
+    // picker — both are equally valid), and the main process validates it
+    // before every use. Paths inside it are contained; nothing outside is
+    // reachable through workspace operations.
+    function configureWorkspace(selected) {
+        const requested = absolutePath(selected);
+        let stat;
+        try {
+            stat = readStat(requested);
+        } catch (error) {
+            error.code = error.code || "MMF_WORKSPACE_UNUSABLE";
+            throw error;
+        }
+        if (!stat || !stat.isDirectory()) {
+            const error = new Error("The workspace path is not an existing directory.");
+            error.code = "MMF_WORKSPACE_MISSING";
+            throw error;
+        }
+        const physical = fs.realpathSync(requested);
+        if (physical === path.parse(physical).root) {
+            const error = new Error("Select a dedicated folder rather than a volume root.");
+            error.code = "MMF_WORKSPACE_UNSAFE";
+            throw error;
+        }
+        const { dev, ino } = fs.statSync(physical);
+        configuredWorkspace = { physical, dev, ino };
+        return physical;
+    }
+
+    function* candidateRoots() {
+        if (configuredWorkspace) {
+            const current = readStat(configuredWorkspace.physical);
+            if (current?.isDirectory() && current.ino === configuredWorkspace.ino && current.dev === configuredWorkspace.dev
+                && fs.realpathSync(configuredWorkspace.physical) === configuredWorkspace.physical) {
+                yield configuredWorkspace.physical;
+            }
+        }
+        yield* roots.keys();
+    }
+
     function requirePath(value, { kind = "directory", missing = false } = {}) {
         const target = absolutePath(value);
-        for (const [root, identity] of roots) {
+        for (const root of candidateRoots()) {
+            const identity = configuredWorkspace && configuredWorkspace.physical === root
+                ? configuredWorkspace
+                : roots.get(root);
             const relative = relativeWithin(root, target);
             if (relative === null) continue;
             const current = readStat(root);
@@ -74,7 +119,7 @@ function createFolderGrants() {
             }
             return { path: target, exists: true };
         }
-        throw new Error("Select the workspace folder with the native folder picker first.");
+        throw new Error("The workspace folder is not configured for this app run.");
     }
 
     function allow(value, options) {
@@ -132,7 +177,7 @@ function createFolderGrants() {
         }
     }
 
-    return { grant, requirePath, allow, inspectTree, readText };
+    return { grant, configureWorkspace, requirePath, allow, inspectTree, readText };
 }
 
 module.exports = { createFolderGrants };

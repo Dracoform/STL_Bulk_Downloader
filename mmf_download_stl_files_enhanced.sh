@@ -260,8 +260,19 @@ is_html_error() {
     if head -20 "$file" | grep -qi "<!DOCTYPE\|<html\|enable javascript\|cloudflare"; then
         return 0
     fi
-    
+
     return 1
+}
+
+# Classifies an HTML response body: login/authentication pages indicate a
+# global session problem; other HTML (object pages, download landing pages,
+# error pages) indicates an endpoint-specific failure.
+is_login_page_html() {
+    local file="$1"
+    if [[ ! -f "$file" ]]; then
+        return 1
+    fi
+    head -60 "$file" | grep -qi "sign in\|log in\|log-in\|login\|authenticate\|create an account\|forgot your password"
 }
 
 # A Cloudflare interstitial ("Just a moment...", managed/JS challenge) is a timed
@@ -2629,6 +2640,7 @@ download_model_images() {
                 image_size=$(get_file_size "$output_path")
                 echo -e "  ${GREEN}[OK] Downloaded image $(basename "$output_path") (${image_size} bytes)${NC}"
                 successful_downloads=$((successful_downloads + 1))
+                bytes_downloaded=$((bytes_downloaded + image_size))
                 emit_asset_progress_unit "$model_id" "image" "downloaded"
                 break
             fi
@@ -3298,6 +3310,7 @@ total_downloads=0
 successful_downloads=0
 skipped_downloads=0
 models_zip_created=0
+bytes_downloaded=0
 consecutive_failures=0
 images_unwritable=0
 images_missing=0
@@ -3435,6 +3448,8 @@ for json_file in "${model_json_files[@]}"; do
             models_zip_created=$((models_zip_created + 1))
             total_downloads=$((total_downloads + 1))
             successful_downloads=$((successful_downloads + 1))
+            archive_size="$(get_file_size "$(whole_model_archive_path "$model_dir" "$model_id")" 2>/dev/null || echo 0)"
+            bytes_downloaded=$((bytes_downloaded + ${archive_size:-0}))
             model_file_successful_downloads=$downloadable_file_count
             consecutive_failures=0
             whole_model_unit=0
@@ -3568,6 +3583,7 @@ for json_file in "${model_json_files[@]}"; do
                     fi
                     successful_downloads=$((successful_downloads + 1))
                     model_file_successful_downloads=$((model_file_successful_downloads + 1))
+                    bytes_downloaded=$((bytes_downloaded + $(get_file_size "$canonical_output" || echo 0)))
                     consecutive_failures=0
                     note_adaptive_success
                     emit_asset_progress_unit "$model_id" "file" "downloaded"
@@ -3621,7 +3637,11 @@ for json_file in "${model_json_files[@]}"; do
 
                 if [[ -n "$DOWNLOAD_LAST_TMP_FILE" ]] && [[ -f "$DOWNLOAD_LAST_TMP_FILE" ]]; then
                     if is_html_error "$DOWNLOAD_LAST_TMP_FILE"; then
-                        DOWNLOAD_LAST_RESPONSE_KIND="html"
+                        if is_login_page_html "$DOWNLOAD_LAST_TMP_FILE"; then
+                            DOWNLOAD_LAST_RESPONSE_KIND="html-login"
+                        else
+                            DOWNLOAD_LAST_RESPONSE_KIND="html"
+                        fi
                         echo -e "  ${RED}[FAIL] Failed: Downloaded HTML error page instead of file${NC}"
 
                     else
@@ -3631,7 +3651,22 @@ for json_file in "${model_json_files[@]}"; do
 
                     rm -f "$DOWNLOAD_LAST_TMP_FILE"
                 else
+                    DOWNLOAD_LAST_RESPONSE_KIND="transport"
                     echo -e "  ${RED}[FAIL] Failed to download $(basename "$output_file") (curl exit ${DOWNLOAD_LAST_CURL_EXIT}, HTTP ${DOWNLOAD_LAST_HTTP_CODE:-unknown})${NC}"
+                fi
+
+                # An HTML response on an otherwise-working session is an
+                # endpoint-specific failure (e.g. a Creator ZIP route served a
+                # landing page), not a global session problem: isolate it to
+                # this model and keep processing the rest of the batch. Only
+                # login pages / transport failures indicate a possible global
+                # problem and count toward the consecutive-failure stop.
+                if [[ "$DOWNLOAD_LAST_RESPONSE_KIND" == "html" ]]; then
+                    rm -f "$output_file" "${output_file}.part"
+                    model_blocked_by_policy=1
+                    emit_asset_progress_unit "$model_id" "model" "blocked"
+                    echo -e "  ${YELLOW}[ENDPOINT] This model's route returned an HTML page instead of a file payload; marking model $model_id incomplete and continuing with the next model.${NC}"
+                    break
                 fi
 
                 consecutive_failures=$((consecutive_failures + 1))

@@ -113,6 +113,13 @@ async function saveAsset(response, output, asset, signal) {
     }
 }
 
+function classifyDisposition(header) {
+    const value = String(header || "").toLowerCase();
+    if (value.startsWith("attachment")) return "attachment";
+    if (value.startsWith("inline")) return "inline";
+    return "none";
+}
+
 async function download({ purpose, url, output, accept, cookie, asset, signal }, request = makeRequest) {
     const accountCookie = scopedCookieHeader(cookie);
     let source = "initial";
@@ -156,6 +163,8 @@ async function download({ purpose, url, output, accept, cookie, asset, signal },
                     challenge,
                     route: route.label || "unlabeled",
                     contentType: String(response.headers["content-type"] || "unknown").split(";")[0],
+                    contentDisposition: classifyDisposition(response.headers["content-disposition"]),
+                    hops: hop,
                     ...(typeof retryAfter === "string" ? { retryAfter } : {})
                 };
             }
@@ -184,7 +193,7 @@ async function download({ purpose, url, output, accept, cookie, asset, signal },
             } else {
                 await saveAsset(response, output, asset, signal);
             }
-            return { status, challenge };
+            return { status, challenge, route: route.label || "unlabeled", contentType: String(response.headers["content-type"] || "unknown").split(";")[0], contentDisposition: classifyDisposition(response.headers["content-disposition"]), hops: hop };
         }
 
         const locations = response.headersDistinct?.location ?? [response.headers.location];
@@ -272,12 +281,19 @@ async function main() {
     }
     const [url, cookie] = input.split("\0");
     const result = await download({ purpose, url, output, accept, cookie });
-    // Sanitized transfer diagnostics: transport facts only (status, route
-    // class, content type) — never URLs, query parameters or credentials.
+    // Sanitized transfer diagnostics: transport facts only (route class,
+    // status, content type, content-disposition class, redirect count) —
+    // never URLs, query parameters or credentials. HTTP 200 alone does not
+    // establish a successful asset download.
     if (["file", "whole-model", "test"].includes(purpose)) {
-        const parts = [`route=${result.route || "initial"}`, `status=${result.status}`];
-        if (result.contentType) parts.push(`contentType=${result.contentType}`);
-        if (result.challenge) parts.push(`challenge=yes`);
+        const parts = [
+            `route=${result.route || "initial"}`,
+            `status=${result.status}`,
+            `contentType=${result.contentType || "unknown"}`,
+            `contentDisposition=${result.contentDisposition || "none"}`,
+            `hops=${result.hops ?? 0}`
+        ];
+        if (result.challenge) parts.push("challenge=yes");
         console.error(`[MMF] Transfer diagnostics: ${parts.join(" ")}`);
     }
     if (["file", "whole-model", "test"].includes(purpose) && output) {

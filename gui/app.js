@@ -3146,8 +3146,8 @@ async function refreshWorkspaceStatus() {
         const result = await mmfDesktopApi.checkWorkspace({ path: workspace });
         element.hidden = false;
         element.textContent = result?.ok
-            ? `Workspace ready: authorized and writable (${result.path || workspace})`
-            : `Workspace NOT ready: ${result?.message || "not authorized — use Browse (the native folder picker)"}`;
+            ? `Workspace ready (${result.path || workspace})`
+            : `Workspace NOT ready: ${result?.message || "enter a valid, writable folder path"}`;
     } catch (_error) {
         element.hidden = true;
     }
@@ -3919,6 +3919,16 @@ async function executePipeline(sessionRevision = managedSession.revision) {
                     }
                 }
 
+                continue;
+            }
+
+            if (outcome.type === "completed" && !outcome.success && step.key === "step2-test") {
+                // The transfer test is a probe against one arbitrary asset; a
+                // failure here is endpoint-specific (the session was already
+                // verified separately). It must not abort the batch — the full
+                // run isolates failures per model.
+                appendRunLog("[pipeline] The transfer test did not pass. The session was verified separately, so the full download continues; individual failures are isolated per model.", "stderr");
+                setRunStatus("Transfer test failed; continuing with the full run (failures are isolated per model).", "warn");
                 continue;
             }
 

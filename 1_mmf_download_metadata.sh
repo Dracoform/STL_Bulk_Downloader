@@ -402,6 +402,7 @@ if [[ "$total" -eq 0 ]]; then
 fi
 
 current=0
+METADATA_REPAIRED=0
 
 echo -e "${BLUE}Starting download of $total model metadata files...${NC}"
 emit_progress_event "{\"step\":\"metadata\",\"event\":\"start\",\"total\":$total}"
@@ -429,6 +430,21 @@ while read -r id; do
 
     if [[ -f "$final_file" ]] && [[ -s "$final_file" ]]; then
         if is_valid_metadata_json "$final_file" "$id"; then
+            # Metadata is a regenerable cache, not an immutable source of
+            # truth. Detect creator-ZIP routes that earlier versions damaged
+            # (collapsed to the canonical query route, redacted, or left
+            # relative) — those downloads fail regardless of the session, so
+            # refresh the metadata for this model id only, then validate the
+            # replacement. Existing assets are untouched.
+            damaged_routes=$($JQ_CMD -r '[.files.items[]? | select(((.filename // "") | ascii_downcase) | endswith(".zip")) | select((.download_url // "") | test("download/[0-9]+[?]downloadfile=|^\\[URL redacted\\]$|^/|^$"))] | length' "$final_file" 2>/dev/null)
+            if ! [[ "$damaged_routes" =~ ^[0-9]+$ ]]; then
+                damaged_routes=0
+            fi
+            if [[ "$damaged_routes" -gt 0 ]]; then
+                echo -e "${YELLOW}[$current/$total] Cached metadata for model $id contains $damaged_routes unusable Creator-ZIP route(s). Refreshing metadata for this model (existing assets are preserved).${NC}"
+                rm -f "$final_file"
+                METADATA_REPAIRED=$((METADATA_REPAIRED + 1))
+            else
             if ! sanitize_metadata_file "$final_file" "$final_file"; then
                 echo "[MMF] Download incomplete: existing metadata could not be sanitized." >&2
                 exit 90
@@ -436,6 +452,7 @@ while read -r id; do
             emit_progress_event "{\"step\":\"metadata\",\"event\":\"item\",\"status\":\"skipped\",\"modelId\":\"$id\",\"current\":$current,\"total\":$total}"
             echo -e "${GREEN}[$current/$total] Skipping model $id (metadata already exists — resume safe)${NC}"
             continue
+            fi
         else
             echo -e "${YELLOW}[$current/$total] Found invalid existing metadata for model $id. Re-downloading.${NC}"
             rm -f "$final_file"
@@ -512,6 +529,7 @@ echo ""
 echo -e "${GREEN}Metadata download complete!${NC}"
 echo "Downloaded files are in: $DOWNLOAD_ROOT"
 echo "Total JSON files: $(ls -1 model_*.json 2>/dev/null | wc -l)"
+echo "Metadata refreshed (repaired Creator-ZIP routes): $METADATA_REPAIRED"
 echo ""
 echo -e "${BLUE}Next step: Use the STL downloader script to get actual 3D files${NC}"
 

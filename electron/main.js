@@ -11,7 +11,6 @@ const { createMmfJsonTransport } = require("./mmf-json-transport");
 const { createWorkflowLogFilter } = require("./workflow-diagnostics");
 const { createFolderGrants } = require("./folder-grants");
 const { normalizeNativePath } = require("./native-path");
-const { createWorkspaceGrantPersistence } = require("./workspace-grants-persist");
 const { createDownloadHistory } = require("./download-history");
 const { ORIGINALS_DIRECTORY, MODEL_ID } = require("./mmf-originals");
 const { createOriginalsOutcomes } = require("./originals-outcomes");
@@ -51,23 +50,62 @@ const sessionWork = createSessionWork();
 const requestJson = createMmfJsonTransport(https);
 const folderGrants = createFolderGrants();
 
-// Persisted workspace authorizations: the picker's grant survives restarts
-// after the same canonical folder re-passes identity, writability and tree
-// safety checks. Stored beside app data, no secrets.
-const workspaceGrantsPersistence = createWorkspaceGrantPersistence({
-    filePath: path.join(app.getPath("userData"), "workspace-grants.json"),
-    folderGrants,
-    onSkip: (workspacePath, reason) => {
-        console.error(`[workspace] Persisted authorization for ${workspacePath} was not restored: ${reason}. Select the folder again to authorize it.`);
+// Workspace trust model: the configured workspace (manual entry or picker —
+// both equally valid) is established through trusted application-level user
+// interaction and validated in the main process before every use. The picker
+// is a convenience, not an authorization ritual. Validation enforces: absolute
+// canonical path, existing real directory (no links/junctions at the top
+// level), writability, and volume-root rejection. Paths are contained to the
+// configured workspace; untrusted renderer IPC, remote content or downloaded
+// metadata cannot move filesystem operations outside it.
+function validateAndConfigureWorkspace(rawPath) {
+    const requested = normalizeNativePath(typeof rawPath === "string" ? rawPath : "");
+    if (!requested) {
+        return {
+            ok: false, authorized: false, writable: false, exists: false,
+            message: "No workspace configured. Enter a download folder path or use Browse to select one."
+        };
     }
-});
-
-function restorePersistedWorkspaceGrants() {
+    let physical;
     try {
-        return workspaceGrantsPersistence.restoreGrants();
-    } catch (_error) {
-        return [];
+        physical = folderGrants.configureWorkspace(requested);
+    } catch (error) {
+        if (error.code === "MMF_WORKSPACE_MISSING") {
+            return {
+                ok: false, authorized: false, writable: false, exists: false,
+                message: `The folder does not exist: ${requested}. Create it, or select another directory.`
+            };
+        }
+        if (error.code === "MMF_WORKSPACE_UNSAFE") {
+            return {
+                ok: false, authorized: false, writable: false, exists: true,
+                message: "The workspace must be a dedicated folder, not a drive root. Choose or create a subfolder."
+            };
+        }
+        return {
+            ok: false, authorized: false, writable: false, exists: false,
+            message: `Invalid workspace path: ${String(error && error.message ? error.message : error)}`
+        };
     }
+    let writable = false;
+    try {
+        fs.accessSync(physical, fs.constants.W_OK);
+        writable = true;
+    } catch (error) {
+        return {
+            ok: false, authorized: false, writable: false, exists: true, path: physical,
+            message: `The folder is not writable (${String(error && error.code ? error.code : "access denied")}). Check the folder's file-system permissions.`
+        };
+    }
+    try {
+        folderGrants.inspectTree(physical, false);
+    } catch (error) {
+        return {
+            ok: false, authorized: false, writable, exists: true, path: physical,
+            message: `The folder failed the safety check: ${String(error && error.message ? error.message : error)}`
+        };
+    }
+    return { ok: true, authorized: true, writable: true, path: physical };
 }
 const downloadHistory = createDownloadHistory(folderGrants);
 const MODEL_JSON_MAX_BYTES = 16 * 1024 * 1024;
@@ -1055,8 +1093,14 @@ function getWorkflowModelIdsPath() {
 }
 
 function ensureWorkflowPermissions(stepKey, rawConfig) {
-    restorePersistedWorkspaceGrants();
     const runtime = resolveWorkflowPaths(rawConfig);
+    // The configured workspace is established here (and at startup / check):
+    // manual entry and picker selection are equivalent — validation is what
+    // matters, not a picker ritual.
+    const workspace = validateAndConfigureWorkspace(runtime.downloadsPath);
+    if (!workspace.ok) {
+        return { ok: false, message: workspace.message };
+    }
     const config = rawConfig && typeof rawConfig === "object" ? rawConfig : {};
     const saved = loadPreferencesFromDisk();
     const stlPath = runtime.stlFilesPath;
@@ -1112,49 +1156,16 @@ function ensureWorkflowPermissions(stepKey, rawConfig) {
             fs.accessSync(folderGrants.requirePath(target).path, fs.constants.W_OK);
         }
         return { ok: true };
-    } catch (_error) {
+    } catch (error) {
         return {
             ok: false,
-            message: "The workspace could not be used: the folder is not authorized for this app run, does not exist, is not writable, or is not a regular local folder. Manually typing a path does not authorize it — use Browse (the native folder picker) to select the download folder; the picker is what grants access. The pipeline stays incomplete until the workspace is authorized and writable."
+            message: `The workspace could not be used: ${String(error && error.message ? error.message : error)}`
         };
     }
 }
 
 function checkWorkspaceAuthorization(rawPath) {
-    restorePersistedWorkspaceGrants();
-    const requested = normalizeNativePath(typeof rawPath === "string" ? rawPath : "");
-    if (!requested) {
-        return { ok: false, authorized: false, writable: false, message: "No workspace selected. Use Browse (the native folder picker) to select and authorize a download folder." };
-    }
-    try {
-        const { path: root } = folderGrants.requirePath(requested);
-        folderGrants.inspectTree(root, false);
-        fs.accessSync(root, fs.constants.W_OK);
-        return { ok: true, authorized: true, writable: true, path: root };
-    } catch (_error) {
-        let exists = false;
-        let writable = false;
-        try {
-            exists = fs.statSync(requested).isDirectory();
-            if (exists) {
-                fs.accessSync(requested, fs.constants.W_OK);
-                writable = true;
-            }
-        } catch (_ignored) {
-            // Report only the authorization state.
-        }
-        return {
-            ok: false,
-            authorized: false,
-            writable,
-            exists,
-            message: exists
-                ? (writable
-                    ? "The folder exists and is writable but is not authorized for this app run. Manually entering a path does not authorize it — use Browse (the native folder picker)."
-                    : "The folder exists but is not writable. Pick a folder you can write to with the native folder picker.")
-                : "The folder does not exist. Use Browse (the native folder picker) to select the download folder — manually typing a path does not authorize it."
-        };
-    }
+    return validateAndConfigureWorkspace(rawPath);
 }
 
 function resolveWorkflowPaths(rawConfig) {
@@ -1544,10 +1555,13 @@ async function pickDirectory(payload) {
     }
 
     try {
-        const granted = folderGrants.grant(result.filePaths[0]);
-        workspaceGrantsPersistence.persistGrant(granted);
+        const granted = folderGrants.configureWorkspace(result.filePaths[0]);
+        fs.accessSync(granted, fs.constants.W_OK);
         return { canceled: false, path: granted };
-    } catch (_error) {
+    } catch (error) {
+        if (error && error.code === "MMF_WORKSPACE_MISSING") {
+            return { canceled: true, message: "The selected folder does not exist." };
+        }
         return { canceled: true, message: "Select a dedicated, existing directory without links." };
     }
 }
@@ -2548,10 +2562,17 @@ if (!app.requestSingleInstanceLock()) {
     app.quit();
 } else {
     app.whenReady().then(() => {
-        // Restore persisted workspace authorizations at startup so a
-        // remembered workspace is usable (or explicitly reported as not
-        // restorable) before the first pipeline run.
-        restorePersistedWorkspaceGrants();
+        // Establish the configured workspace from saved settings at startup:
+        // a previously configured workspace is validated and usable without
+        // any additional interaction. Refusals are logged with their reason.
+        try {
+            const restored = validateAndConfigureWorkspace(loadSettingsFromDisk().downloadRoot);
+            if (!restored.ok && restored.message !== "No workspace configured. Enter a download folder path or use Browse to select one.") {
+                console.error(`[workspace] The configured workspace was not restored: ${restored.message}`);
+            }
+        } catch (_error) {
+            // No saved settings yet — first launch with an empty field.
+        }
         createMainWindow();
         app.on("activate", () => {
             if (BrowserWindow.getAllWindows().length === 0) {
