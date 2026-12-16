@@ -144,12 +144,108 @@ JSON
     fi
 }
 
+
+# ---------------------------------------------------------------- scenario 6
+# Completion verification must cover separately retained creator archives:
+# the generated model archive alone is never proof of completeness.
+scenario_completeness() {
+    local dir base
+    local ledger_note="completeness: download ledger must not override missing assets"
+
+    make_generated() { # dir json id name
+        local gbase
+        gbase="$(get_model_archive_basename "$2" "$3" "$4")"
+        make_zip "${1}/${gbase}.zip" "part-a.stl" "mesh a" "part-b.stl" "mesh b"
+    }
+
+    # 1. Complete model with separately retained creator archives: skip.
+    dir="${ROOT}/complete-mixed"; mkdir -p "$dir"
+    make_zip "${dir}/Creator_A.zip" creator.stl "creator mesh"
+    printf 'mesh a' > "${dir}/part-a.stl"
+    printf 'mesh b' > "${dir}/part-b.stl"
+    cat > "${dir}/src.json" <<'JSON'
+{"id":221153,"name":"Reaper Model","files":{"items":[
+ {"filename":"part-a.stl","size":6},
+ {"filename":"part-b.stl","size":6},
+ {"filename":"Creator_A.zip","size":1}]}}
+JSON
+    make_generated "$dir" "${dir}/src.json" 221153 "Reaper Model"
+    if model_assets_already_archived "$dir" "${dir}/src.json" 221153 "Reaper Model"; then
+        check "complete: valid creator archive + generated archive -> skip" "done" "done"
+    else
+        check "complete: valid creator archive + generated archive -> skip" "done" "incomplete"
+    fi
+
+    # 2. Missing creator archive with the generated ZIP still present:
+    #    must recover the missing archive.
+    rm -f "${dir}/Creator_A.zip"
+    if model_assets_already_archived "$dir" "${dir}/src.json" 221153 "Reaper Model"; then
+        check "complete: missing creator archive with generated ZIP -> recover" "incomplete" "done"
+    else
+        check "complete: missing creator archive with generated ZIP -> recover" "incomplete" "incomplete"
+    fi
+    # and the recovery download must accept the file again afterwards
+    make_zip "${dir}/Creator_A.zip" creator.stl "creator mesh"
+    if model_assets_already_archived "$dir" "${dir}/src.json" 221153 "Reaper Model"; then
+        check "complete: restored creator archive -> complete again" "done" "done"
+    else
+        check "complete: restored creator archive -> complete again" "done" "incomplete"
+    fi
+
+    # 3. Corrupted creator archive: recover the corrupted archive.
+    printf 'PK\x03\x04garbage-not-a-zip' > "${dir}/Creator_A.zip"
+    if model_assets_already_archived "$dir" "${dir}/src.json" 221153 "Reaper Model"; then
+        check "complete: corrupted creator archive -> recover" "incomplete" "done"
+    else
+        check "complete: corrupted creator archive -> recover" "incomplete" "incomplete"
+    fi
+
+    # 4. Model with two creator archives, one missing: recover only the
+    #    missing one (the valid one must still satisfy its own check).
+    dir="${ROOT}/two-zips"; mkdir -p "$dir"
+    make_zip "${dir}/PInupKnight.zip" knight.stl "knight"
+    make_zip "${dir}/BasePavement.zip" pavement.stl "pavement"
+    cat > "${dir}/src.json" <<'JSON'
+{"id":278628,"name":"Knight Model","files":{"items":[
+ {"filename":"PInupKnight.zip","size":1},
+ {"filename":"BasePavement.zip","size":1}]}}
+JSON
+    if model_assets_already_archived "$dir" "${dir}/src.json" 278628 "Knight Model"; then
+        check "two-zips: both creator archives valid -> skip" "done" "done"
+    else
+        check "two-zips: both creator archives valid -> skip" "done" "incomplete"
+    fi
+    rm -f "${dir}/BasePavement.zip"
+    if model_assets_already_archived "$dir" "${dir}/src.json" 278628 "Knight Model"; then
+        check "two-zips: one creator archive missing -> recover only that one" "incomplete" "done"
+    else
+        check "two-zips: one creator archive missing -> recover only that one" "incomplete" "incomplete"
+    fi
+
+    # 5. An existing completion ledger with missing required local assets:
+    #    download history must never falsify completeness.
+    dir="${ROOT}/ledger"; mkdir -p "$dir"
+    make_zip "${dir}/Wizard.zip" wizard.stl "wizard"
+    cat > "${dir}/src.json" <<'JSON'
+{"id":350774,"name":"Old Wizard","files":{"items":[
+ {"filename":"Wizard.zip","size":1},
+ {"filename":"base.zip","size":1}]}}
+JSON
+    printf '# download ledger (fixture)\n350774|Wizard.zip|verified\n350774|base.zip|verified\n' > "${dir}/_downloaded.txt"
+    if model_assets_already_archived "$dir" "${dir}/src.json" 350774 "Old Wizard"; then
+        check "$ledger_note" "incomplete" "done"
+    else
+        check "$ledger_note" "incomplete" "incomplete"
+    fi
+}
+
 echo "=== preserve-declared-zips behaviour ==="
 scenario_grouped
 scenario_loose
 scenario_mixed
 scenario_optout
 scenario_resume
+scenario_completeness
 echo
 echo "passed: $pass   failed: $fail"
 [[ "$fail" -eq 0 ]]

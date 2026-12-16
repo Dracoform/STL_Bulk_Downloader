@@ -2199,24 +2199,43 @@ model_assets_already_archived() {
 
     archive_base=$(get_model_archive_basename "$source_json" "$model_id" "$name_hint")
 
-    # A model delivered entirely as creator archives has no combined zip to
-    # look for, so completeness is "every declared archive is on disk". Without
-    # this the model looks unfinished forever and re-downloads on every run.
+    # Separately retained creator archives are required ORIGINAL assets.
+    # Completion requires every declared creator ZIP to exist AND pass its
+    # integrity check — a generated model archive or the download ledger is
+    # never sufficient proof on its own. Missing, truncated and corrupted
+    # archives make the model incomplete so only the invalid assets are
+    # re-downloaded; all remaining valid assets are preserved.
     if [[ "$PRESERVE_DECLARED_ZIPS" == "1" ]]; then
         local declared_zips=0
         declared_zips=$(declared_zip_count "$source_json")
-        if [[ "$declared_zips" -gt 1 ]]; then
+        if [[ "$declared_zips" -gt 0 ]]; then
+            local declared_name="" sanitized_name=""
+            while IFS= read -r declared_name; do
+                [[ -z "$declared_name" ]] && continue
+                case "$declared_name" in
+                    *.zip|*.ZIP|*.Zip) ;;
+                    *) continue ;;
+                esac
+                sanitized_name="$(sanitize_filename "$(trim_field "$declared_name")")"
+                [[ -z "$sanitized_name" ]] && continue
+                if [[ ! -f "${model_dir}/${sanitized_name}" ]]; then
+                    echo -e "  ${YELLOW}[VERIFY] Required creator archive is missing: ${sanitized_name}${NC}"
+                    return 1
+                fi
+                if ! validate_zip_integrity "${model_dir}/${sanitized_name}"; then
+                    echo -e "  ${YELLOW}[VERIFY] Required creator archive is corrupted or truncated: ${sanitized_name} (${ZIP_VALIDATE_REASON:-integrity check failed}); it will be re-downloaded.${NC}"
+                    return 1
+                fi
+            done < <($JQ_CMD -r '.files.items[]? | (.filename // empty) | select(ascii_downcase | endswith(".zip"))' "$source_json" 2>/dev/null)
+
+            # A model delivered entirely as creator archives has no combined
+            # zip to look for, so with all declared archives verified the
+            # model is complete. Without this the model looks unfinished
+            # forever and re-downloads on every run.
             local total_declared=0
             total_declared=$($JQ_CMD -r '[.files.items[]?] | length' "$source_json" 2>/dev/null || printf '0')
             if [[ "$declared_zips" -eq "$total_declared" ]]; then
-                local declared_name="" present=0
-                while IFS= read -r declared_name; do
-                    [[ -z "$declared_name" ]] && continue
-                    if [[ -f "${model_dir}/$(sanitize_filename "$(trim_field "$declared_name")")" ]]; then
-                        present=$((present + 1))
-                    fi
-                done < <($JQ_CMD -r '.files.items[]? | .filename // empty' "$source_json" 2>/dev/null)
-                [[ "$present" -eq "$declared_zips" ]] && return 0
+                return 0
             fi
         fi
     fi
