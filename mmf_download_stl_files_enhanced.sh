@@ -1873,7 +1873,9 @@ is_declared_zip_name() {
 
 # How many of the model's declared downloads are archives.
 declared_zip_count() {
-    $JQ_CMD -r '[.files.items[]? | select((.filename // "") | ascii_downcase | endswith(".zip"))] | length' "$1" 2>/dev/null || printf '0'
+    # tr -d '\r': jq on Windows emits CRLF, which would break the numeric
+    # comparison in the caller.
+    $JQ_CMD -r '[.files.items[]? | select((.filename // "") | ascii_downcase | endswith(".zip"))] | length' "$1" 2>/dev/null | tr -d '\r' || printf '0'
 }
 
 # The whole-model route fetches one container holding the declared files. To
@@ -2228,7 +2230,7 @@ model_assets_already_archived() {
                     return 1
                 fi
                 verified=$((verified + 1))
-            done < <($JQ_CMD -r '.files.items[]? | (.filename // empty) | select(ascii_downcase | endswith(".zip"))' "$source_json" 2>/dev/null)
+            done < <($JQ_CMD -r '.files.items[]? | (.filename // empty) | select(ascii_downcase | endswith(".zip"))' "$source_json" 2>/dev/null | tr -d '\r')
             if [[ "$verified" -ne "$declared_zips" ]]; then
                 # The declared-archive list could not be enumerated completely
                 # (e.g. unreadable metadata): completeness cannot be verified,
@@ -2242,7 +2244,7 @@ model_assets_already_archived() {
             # model is complete. Without this the model looks unfinished
             # forever and re-downloads on every run.
             local total_declared=0
-            total_declared=$($JQ_CMD -r '[.files.items[]?] | length' "$source_json" 2>/dev/null || printf '0')
+            total_declared=$($JQ_CMD -r '[.files.items[]?] | length' "$source_json" 2>/dev/null | tr -d '\r' || printf '0')
             if [[ "$total_declared" -gt 0 ]] && [[ "$declared_zips" -eq "$total_declared" ]]; then
                 return 0
             fi
