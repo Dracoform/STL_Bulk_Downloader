@@ -1087,6 +1087,61 @@ record_missing_supplementary_asset() {
         >> "$ledger" 2>/dev/null || true
 }
 
+# Image entries a previous run recorded are re-judged by the current run:
+# images that transfer (or are already present and verified) must no longer
+# weigh down the ledger. Non-image entries are kept verbatim.
+prune_resolved_supplementary_assets() {
+    local ledger="${1:-}/_missing_supplementary_assets.txt"
+    [[ -f "$ledger" ]] || return 0
+    local tmp="${ledger}.tmp"
+    # Match the field with its delimiters: an asset NAME containing the
+    # substring "kind=image" must never cause a non-image line to be dropped.
+    if grep -v " kind=image " "$ledger" > "$tmp" 2>/dev/null; then
+        if [[ -s "$tmp" ]]; then
+            mv -f -- "$tmp" "$ledger"
+        else
+            rm -f -- "$tmp" "$ledger"
+        fi
+    else
+        rm -f -- "$tmp"
+    fi
+}
+
+# Stable asset-identity bookkeeping for one model's per-file pass. Identity is
+# the resolved asset route, never the filename or the declared size: two
+# metadata entries that resolve to the same route are one asset, while two
+# entries that merely share a filename stay genuinely distinct files.
+MODEL_SEEN_ASSET_IDENTITIES=""
+MODEL_VERIFIED_ASSET_IDENTITIES=""
+
+reset_model_asset_identities() {
+    MODEL_SEEN_ASSET_IDENTITIES=""
+    MODEL_VERIFIED_ASSET_IDENTITIES=""
+}
+
+asset_identity_state() { # $1 = identity -> "new" | "attempted" | "verified"
+    local identity="$1"
+    [[ -n "$identity" ]] || { printf new; return; }
+    if printf '%s\n' "$MODEL_VERIFIED_ASSET_IDENTITIES" | grep -qxF -- "$identity"; then
+        printf verified
+        return
+    fi
+    if printf '%s\n' "$MODEL_SEEN_ASSET_IDENTITIES" | grep -qxF -- "$identity"; then
+        printf attempted
+        return
+    fi
+    printf new
+}
+
+remember_asset_identity() { # $1 = identity, $2 = 1 when the transfer succeeded or was already present
+    [[ -n "$1" ]] || return 0
+    MODEL_SEEN_ASSET_IDENTITIES+="$1"$'\n'
+    if [[ "$2" == 1 ]]; then
+        MODEL_VERIFIED_ASSET_IDENTITIES+="$1"$'\n'
+    fi
+    return 0
+}
+
 download_file_with_guards() {
     local download_url="$1"
     local output_path="$2"
@@ -2723,6 +2778,7 @@ download_model_images() {
                     stop_for_disk_space "$(dirname "$output_path")" "writing image $(basename "$output_path")"
                 fi
                 images_unwritable=$((images_unwritable + 1))
+                supplementary_failed_downloads=$((supplementary_failed_downloads + 1))
                 echo -e "  ${YELLOW}[SKIP] Could not write image $(basename "$output_path") (curl exit 23); disk is fine, so continuing${NC}"
                 continue 2
             fi
@@ -2730,6 +2786,7 @@ download_model_images() {
             if [[ "$DOWNLOAD_LAST_FAILURE_REASON" == "blocked-destination" ]]; then
                 rm -f "$output_path" "$DOWNLOAD_LAST_TMP_FILE"
                 images_missing=$((images_missing + 1))
+                supplementary_failed_downloads=$((supplementary_failed_downloads + 1))
                 emit_asset_progress_unit "$model_id" "image" "missing"
                 echo -e "  ${YELLOW}[MISSING] Preview image unavailable (blocked destination, recorded in _missing_supplementary_assets.txt); STL backup continues${NC}"
                 break
@@ -2767,6 +2824,17 @@ download_model_images() {
             fi
 
             rm -f "$output_path"
+            # Keep the ledger truthful: only record what the transfer guard
+            # has not already recorded (credential events are recorded there).
+            case "$DOWNLOAD_LAST_FAILURE_REASON" in
+                # The transfer guard already recorded credential events
+                # (reason string: missing-scoped-cookie) and blocked
+                # destinations; do not double-record those.
+                credentials|missing-scoped-cookie) : ;;
+                *) record_missing_supplementary_asset "$model_id" "image" "$image_url" "transfer-failed" "image_$image_index" ;;
+            esac
+            images_missing=$((images_missing + 1))
+            supplementary_failed_downloads=$((supplementary_failed_downloads + 1))
             emit_asset_progress_unit "$model_id" "image" "failed"
             break
         done
@@ -3379,6 +3447,8 @@ bytes_downloaded=0
 consecutive_failures=0
 images_unwritable=0
 images_missing=0
+supplementary_failed_downloads=0
+models_completed_successfully=0
 stale_metadata_notes=0
 models_blocked_by_policy=0
 blocked_model_ids=""
@@ -3535,6 +3605,7 @@ for json_file in "${model_json_files[@]}"; do
         fi
 
         reserved_model_output_names=""
+        reset_model_asset_identities
         model_sanitized_name_collisions=0
         if model_has_sanitized_filename_collisions "$download_data"; then
             model_sanitized_name_collisions=1
@@ -3583,6 +3654,24 @@ for json_file in "${model_json_files[@]}"; do
                 break
             fi
 
+            # Stable-identity duplicate check: two metadata entries resolving
+            # to the same asset route are the same file. Filename or size
+            # equality alone NEVER deduplicates — distinct routes keep their
+            # distinct files via the sanitized-name collision mechanism.
+            identity_state="$(asset_identity_state "$download_url")"
+            if [[ "$identity_state" != "new" ]]; then
+                if [[ "$identity_state" == "verified" ]]; then
+                    echo -e "  ${CYAN}[DUPLICATE] ${filename}: identical asset route already transferred for this model — keeping the first copy (deduplicated by asset route, not by filename or size).${NC}"
+                    skipped_downloads=$((skipped_downloads + 1))
+                    model_file_successful_downloads=$((model_file_successful_downloads + 1))
+                    emit_asset_progress_unit "$model_id" "file" "skipped"
+                else
+                    echo -e "  ${YELLOW}[DUPLICATE] ${filename}: identical asset route was already attempted for this model — not re-requesting the same route.${NC}"
+                fi
+                continue
+            fi
+            remember_asset_identity "$download_url" 0
+
             reserved_filename="$(reserve_model_output_name "$filename" "$reserved_model_output_names")"
             reserved_model_output_names="${reserved_model_output_names}${reserved_filename}"$'\n'
             if [[ "$reserved_filename" != "$filename" ]]; then
@@ -3626,6 +3715,7 @@ for json_file in "${model_json_files[@]}"; do
                 echo -e "  ${GREEN}[SKIP] Already downloaded: $(basename "$canonical_output") (${file_size} bytes)${NC}"
                 skipped_downloads=$((skipped_downloads + 1))
                 model_file_successful_downloads=$((model_file_successful_downloads + 1))
+                remember_asset_identity "$download_url" 1
                 consecutive_failures=0
                 emit_asset_progress_unit "$model_id" "file" "skipped"
                 continue
@@ -3652,6 +3742,7 @@ for json_file in "${model_json_files[@]}"; do
                     fi
                     successful_downloads=$((successful_downloads + 1))
                     model_file_successful_downloads=$((model_file_successful_downloads + 1))
+                    remember_asset_identity "$download_url" 1
                     bytes_downloaded=$((bytes_downloaded + $(get_file_size "$canonical_output" || echo 0)))
                     consecutive_failures=0
                     note_adaptive_success
@@ -3827,6 +3918,8 @@ for json_file in "${model_json_files[@]}"; do
     fi
 
     # Download images only when the model has at least one successfully downloaded file.
+    # Previous runs' image entries are re-judged: resolved ones leave the ledger.
+    prune_resolved_supplementary_assets "$model_dir"
     download_model_images "$json_file" "$model_dir" "$model_id"
 
     # Compress only model root files to a zip archive; images stay in model_<id>/images
@@ -3850,6 +3943,7 @@ for json_file in "${model_json_files[@]}"; do
     ACTIVE_STAGING_DIR=""
 
     emit_asset_progress_unit "$model_id" "model" "completed"
+    models_completed_successfully=$((models_completed_successfully + 1))
     if [[ "${model_blocked_by_policy:-0}" -eq 1 ]]; then
         # Count every policy-blocked model exactly once, even when some of its
         # files downloaded successfully before the block.
@@ -3864,8 +3958,16 @@ rmdir "$STAGING_ROOT" 2>/dev/null || true
 
 emit_progress_event "{\"step\":\"assets\",\"event\":\"done\",\"totalModels\":$json_count,\"workTotal\":$ASSET_PROGRESS_TOTAL_UNITS,\"workDone\":$ASSET_PROGRESS_TOTAL_UNITS,\"modelsDone\":$ASSET_PROGRESS_MODELS_DONE}"
 
+# Supplementary failures (preview images) are nonfatal: they never turn a
+# run with all required assets present into a partial result. Required-asset
+# failures do.
+required_failed_downloads=$(( total_downloads - successful_downloads - supplementary_failed_downloads ))
+if ! [[ "$required_failed_downloads" =~ ^[0-9]+$ ]]; then
+    required_failed_downloads=0
+fi
+
 echo -e "${GREEN}=======================================${NC}"
-if [[ "$models_blocked_by_policy" -gt 0 ]] || [[ $((total_downloads - successful_downloads)) -gt 0 ]]; then
+if [[ "$models_blocked_by_policy" -gt 0 ]] || [[ "$required_failed_downloads" -gt 0 ]]; then
     # Required assets remain missing: never present this run as fully
     # successful. The distinct heading also lets the app distinguish
     # partially completed batches from completed ones in the log.
@@ -3918,6 +4020,9 @@ echo -e "${GREEN}Archives created locally from downloaded files: $zip_created_lo
 if [[ "$zip_reused_local" -gt 0 ]]; then
     echo -e "${CYAN}Archives reused (model already complete, zipped locally): $zip_reused_local${NC}"
 fi
+if [[ "$supplementary_failed_downloads" -gt 0 ]] && [[ "$required_failed_downloads" -le 0 ]] && [[ "$models_blocked_by_policy" -le 0 ]]; then
+    echo -e "${GREEN}All $models_completed_successfully models backed up successfully. $supplementary_failed_downloads supplementary images unavailable.${NC}"
+fi
 echo -e "${BLUE}Output structure: stl_files/<id>_<model_name>/model_<id>.json + <model_name>.zip + images/${NC}"
 echo ""
 
@@ -3930,7 +4035,7 @@ done
 # Partial completion: policy-blocked models leave required assets missing.
 # Exit 0 would report the backup as fully successful; exit 5 tells the app to
 # report a partial result instead.
-if [[ "$models_blocked_by_policy" -gt 0 ]]; then
+if [[ "$models_blocked_by_policy" -gt 0 ]] || [[ "$required_failed_downloads" -gt 0 ]]; then
     exit 5
 fi
 exit 0

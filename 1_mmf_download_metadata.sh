@@ -443,6 +443,13 @@ while read -r id; do
             if ! [[ "$damaged_routes" =~ ^[0-9]+$ ]]; then
                 damaged_routes=0
             fi
+            # Preview-image URLs that earlier runs replaced with the
+            # fail-closed sentinel cannot transfer either; refresh the
+            # metadata so the real public image routes come back.
+            damaged_images=$($JQ_CMD -r '[.images[]? | (.original.url // "") | select(. == "invalid-url" or . == "[URL redacted]")] | length' "$final_file" 2>/dev/null)
+            if [[ "$damaged_images" =~ ^[0-9]+$ ]]; then
+                damaged_routes=$((damaged_routes + damaged_images))
+            fi
             if [[ "$damaged_routes" -gt 0 ]]; then
                 echo -e "${YELLOW}[$current/$total] Cached metadata for model $id contains $damaged_routes unusable Creator-ZIP route(s). Refreshing metadata for this model (existing assets are preserved).${NC}"
                 rm -f "$final_file"

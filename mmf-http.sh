@@ -108,10 +108,30 @@ mmf_http_download() {
 }
 
 # Keep URL validation ahead of command substitution's line-ending removal.
+#
+# A URL containing a space or non-ASCII characters (common in MMF render and
+# object-image filenames) is still a legitimate first-party asset URL: it is
+# percent-encoded here instead of being discarded. Only control characters
+# (including NUL and tab) and undecodable input keep the fail-closed
+# "invalid-url" sentinel — a value the download worker is guaranteed to
+# reject by destination policy rather than guess at.
 decode_download_url() {
     local decoded
     decoded="$(printf '%s\n' "$1" | "$JQ_CMD" -Rr '
-        @base64d | if test("[^\u0021-\u007e]") then "invalid-url" else . end
+        def url_encode: reduce explode[] as $c ("";
+            . + (if $c == 32 then "%20"
+                 elif $c < 33 or $c > 126 then ([$c] | implode | @uri)
+                 else ([$c] | implode) end));
+        @base64d
+        | sub("^\\s+"; "")
+        | sub("\\s+$"; "")
+        | if . == "" then ""
+          # Redaction sentinels are not URLs: pass them through verbatim so
+          # destination policy rejects them with their original diagnostic.
+          elif test("^\\[URL redacted\\]$"; "i") or . == "invalid-url" then .
+          elif test("[\u0000-\u001f\u007f]") then "invalid-url"
+          else url_encode
+          end
     ' 2>/dev/null)" || decoded=invalid-url
     printf '%s' "${decoded%$'\r'}"
 }
