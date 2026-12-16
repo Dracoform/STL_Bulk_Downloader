@@ -343,7 +343,7 @@ function setCatalogLoadMode(mode) {
 function getCatalogLoadModeLabel(mode) {
     const labels = {
         listing: "listing (models you created)",
-        library: "library (all your models)",
+        library: "your entire owned library",
         creator: "creator filter"
     };
 
@@ -369,8 +369,9 @@ function getCreatorIdFilter() {
 }
 
 function setCreatorIdFilter(value) {
-    // Legacy path (restoring a persisted numeric filter): resolve the name
-    // against the loaded index when available.
+    // Restore a persisted numeric filter. The persisted NAME is displayed
+    // immediately (before any index fetch); once the index is available,
+    // reconcileSelectedCreator() replaces the fallback name with the real one.
     const id = normalizeCreatorIdFilterValue(value);
     if (!id) {
         selectedCreator = null;
@@ -385,6 +386,60 @@ function setCreatorIdFilter(value) {
         ? { id: entry.creatorId, name: entry.name }
         : { id, name: `Creator ${id}` };
     renderSelectedCreatorLabel();
+}
+
+// Restores the visible selection from a persisted record without requiring
+// the creator index: the name comes from the persisted record; the ID is
+// authoritative for filtering. Returns the restored selection (or null).
+function restoreSelectedCreatorFromRecord(record) {
+    const id = normalizeCreatorIdFilterValue(record && record.catalogCreatorIdFilter);
+    const name = typeof record?.catalogCreatorName === "string" && record.catalogCreatorName.trim()
+        ? record.catalogCreatorName.trim()
+        : "";
+    if (!id) {
+        selectedCreator = null;
+        renderSelectedCreatorLabel();
+        return null;
+    }
+    const selection = window.MmfCreatorSelection;
+    const entry = selection && creatorIndexState.loaded
+        ? selection.findCreatorById(creatorIndexState.creators, id)
+        : null;
+    selectedCreator = entry
+        ? { id: entry.creatorId, name: entry.name }
+        : { id, name: name || `Creator ${id}` };
+    renderSelectedCreatorLabel();
+    return selectedCreator;
+}
+
+// Aligns the visible selection with the loaded creator index: a persisted
+// selection whose ID exists in the index shows the index's current name;
+// an ID no longer in the index keeps its persisted name (the index may be
+// incomplete — that is reported separately, never silently cleared).
+function reconcileSelectedCreator() {
+    if (!selectedCreator) {
+        return;
+    }
+    const selection = window.MmfCreatorSelection;
+    const entry = selection && creatorIndexState.loaded
+        ? selection.findCreatorById(creatorIndexState.creators, selectedCreator.id)
+        : null;
+    if (entry && entry.name && entry.name !== selectedCreator.name) {
+        selectedCreator = { id: selectedCreator.id, name: entry.name };
+        renderSelectedCreatorLabel();
+    }
+}
+
+// The load button's label reflects the actual catalog scope: a selected
+// creator loads that creator's models; no selection loads the whole library.
+function updateLoadButtonLabel() {
+    if (!elements.autoLoadMyIdsBtn) {
+        return;
+    }
+    if (elements.autoLoadMyIdsBtn.disabled || elements.autoLoadMyIdsBtn.textContent === "Loading...") {
+        return; // an active run keeps its progress label
+    }
+    elements.autoLoadMyIdsBtn.textContent = selectedCreator ? "Load Creator Models" : "Load All Models";
 }
 
 function creatorIndexStatusLabel() {
@@ -415,7 +470,7 @@ function renderCreatorIndexStatus() {
 function renderSelectedCreatorLabel() {
     if (elements.selectedCreatorLabel) {
         elements.selectedCreatorLabel.textContent = selectedCreator
-            ? `Selected: ${selectedCreator.name} (loaded by ID, no lookup needed)`
+            ? `Selected: ${selectedCreator.name}`
             : "";
     }
     const selection = window.MmfCreatorSelection;
@@ -424,6 +479,7 @@ function renderSelectedCreatorLabel() {
             row.classList.toggle("selected", Boolean(selectedCreator && row.dataset.creatorId === String(selectedCreator.id)));
         }
     }
+    updateLoadButtonLabel();
 }
 
 function renderCreatorOptions() {
@@ -456,7 +512,7 @@ function renderCreatorOptions() {
             renderCreatorOptions();
             refreshDashboard();
             scheduleSettingsSave();
-            setStatus(`Creator selected: ${creator.name}. Use "Load my models" to load their models.`, "ok");
+            setStatus(`Creator selected: ${creator.name}. Use "Load Creator Models" to load their models.`, "ok");
         });
         list.append(row);
     }
@@ -1865,7 +1921,7 @@ function renderModelIdList() {
     if (modelIdEntries.length === 0) {
         const emptyItem = document.createElement("li");
         emptyItem.className = "model-id-row model-id-row-empty";
-        emptyItem.textContent = "No models loaded yet. Connect your account, then click Load my models.";
+        emptyItem.textContent = "No models loaded yet. Connect your account, then use the load button above.";
         elements.modelIdList.appendChild(emptyItem);
         updateModelListPaginationUi();
         return;
@@ -2613,14 +2669,10 @@ function applySettingsToForm(settings) {
     } else if (typeof settings.creatorIdFilter === "string") {
         setCreatorIdFilter(settings.creatorIdFilter);
     }
-    if (selectedCreator && typeof settings.catalogCreatorName === "string" && settings.catalogCreatorName
-        && selectedCreator.name.startsWith("Creator ")) {
-        selectedCreator = { id: selectedCreator.id, name: settings.catalogCreatorName };
-    }
-    if (elements.creatorIdFilterInput && selectedCreator) {
-        elements.creatorIdFilterInput.value = String(selectedCreator.id);
-    }
-    renderSelectedCreatorLabel();
+    // The persisted record is authoritative for the visible selection: the
+    // name (saved with the selection) is displayed immediately, without
+    // requiring the creator index to be fetched first.
+    restoreSelectedCreatorFromRecord(settings);
 
     if (elements.manualRetryIdsInput) {
         elements.manualRetryIdsInput.value = typeof settings.manualRetryIdsText === "string"
@@ -3060,7 +3112,7 @@ async function autoLoadOwnModelIds(options = {}) {
 
         if (button) {
             button.disabled = false;
-            button.textContent = previousLabel || "Load my models";
+            updateLoadButtonLabel();
         }
     }
 }
@@ -4836,15 +4888,19 @@ if (elements.clearCatalogBtn) {
 
         // Creator selection and filter fields. The creator INDEX is kept:
         // clearing a selection must not invalidate it, so switching to
-        // another creator needs no new library retrieval.
+        // another creator needs no new library retrieval. The visible and
+        // persisted selection are both cleared here (renderSelectedCreatorLabel
+        // triggers the settings save), so a cleared selection does not
+        // reappear after restart.
         selectedCreator = null;
         creatorSearchText = "";
         if (elements.creatorSearchInput) {
             elements.creatorSearchInput.value = "";
         }
-        if (elements.selectedCreatorLabel) {
-            elements.selectedCreatorLabel.textContent = "";
+        if (elements.creatorIdFilterInput) {
+            elements.creatorIdFilterInput.value = "";
         }
+        renderSelectedCreatorLabel();
         renderCreatorOptions();
         renderCreatorIndexStatus();
         modelSearchQuery = "";
