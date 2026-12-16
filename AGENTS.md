@@ -19,8 +19,16 @@ When cutting any release or prerelease on this repository:
 
 Rules:
 
-- Never `git tag -f` or `git push -f` for routine releases; if a tag points at
+- Release tags are immutable once pushed. Never delete, replace, move or
+  force-recreate a published remote tag — not for failed CI runs, not for
+  red builds, not when no installer or GitHub release exists. A failed
+  release number is consumed permanently: record the failure, fix the
+  problem on `develop`, and publish the next version (`alpha.N+1`).
+- Never delete a remote tag with `git push origin :refs/tags/<tag>` and
+  never `git tag -f` or `git push -f` for releases; if a tag points at
   the wrong commit, cut a new version instead.
+- Verify CI on `develop` BEFORE creating and pushing a release tag: a tag
+  must only be pushed once its commit has a green Windows CI run.
 - Do not pipe Git output through `tail`/`head` in ways that mask failures.
 - Ship unverified live functionality as `X.Y.Z-alpha.N` prereleases; do not
   merge to `main` or open upstream PRs until the user's live test passes.
