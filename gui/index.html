@@ -271,6 +271,15 @@
                    batch fails or the session expires. Stop cancels a wait as well as a download.</p>
             </div>
 
+            <div class="auto-batch-options" style="margin-top:0.5rem;">
+                <label for="minFreeDiskSpace">Minimum free disk space</label>
+                <input id="minFreeDiskSpace" type="range" min="5" max="100" step="5" value="10">
+                <span id="minFreeDiskSpaceValue">10 GB</span>
+                <span id="workspaceFreeSpace" class="hint"></span>
+                <p class="hint">The download pauses safely before consuming this reserve and resumes
+                   automatically when space is available. Completed assets are always kept.</p>
+            </div>
+
             <div class="run-grid">
                 <button id="runExecuteBtn" type="button" class="btn btn-primary btn-lg">Start download</button>
                 <button id="runNextBatchBtn" type="button" class="btn btn-secondary">Download next batch</button>

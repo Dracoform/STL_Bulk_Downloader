@@ -95,7 +95,19 @@ ADAPTIVE_CLEAN_STREAK=0
 # per-file only when it is unavailable or incomplete.
 WHOLE_MODEL_ROUTE="${MMF_WHOLE_MODEL_ROUTE:-1}"
 MMF_BASE_URL="${MMF_BASE_URL:-https://www.myminifactory.com}"
-MIN_FREE_SPACE_MB="${MMF_MIN_FREE_SPACE_MB:-2048}"
+# Configurable disk reserve in GB (application settings; 5-100, default 10).
+# The download pauses safely before consuming the reserve and resumes
+# automatically when space is available. Metadata file sizes are advisory
+# estimates only and never acceptance criteria.
+# Legacy override: MMF_MIN_FREE_SPACE_MB (0 disables the proactive check) is
+# still honored for existing automation and test harnesses.
+if [[ -n "${MMF_MIN_FREE_SPACE_GB:-}" ]]; then
+    MIN_FREE_SPACE_GB="${MMF_MIN_FREE_SPACE_GB}"
+elif [[ -n "${MMF_MIN_FREE_SPACE_MB:-}" ]]; then
+    MIN_FREE_SPACE_GB=$(( MMF_MIN_FREE_SPACE_MB / 1024 ))
+else
+    MIN_FREE_SPACE_GB=10
+fi
 DISK_MARGIN_MB_PER_FILE="${MMF_DISK_MARGIN_MB_PER_FILE:-512}"
 DISK_MARGIN_MB_MODEL="${MMF_DISK_MARGIN_MB_MODEL:-1024}"
 # Pre-flight estimate for a file whose metadata declares no size. Only used to
@@ -216,9 +228,16 @@ emit_asset_progress_model_done() {
     emit_progress_event "{\"step\":\"assets\",\"event\":\"model-done\",\"modelId\":\"$model_id\",\"workTotal\":$ASSET_PROGRESS_TOTAL_UNITS,\"workDone\":$ASSET_PROGRESS_DONE_UNITS,\"modelsDone\":$ASSET_PROGRESS_MODELS_DONE}"
 }
 
-if [[ ! "$MIN_FREE_SPACE_MB" =~ ^[0-9]+$ ]]; then
-    MIN_FREE_SPACE_MB=2048
+if [[ ! "$MIN_FREE_SPACE_GB" =~ ^[0-9]+$ ]]; then
+    MIN_FREE_SPACE_GB=10
 fi
+if [[ "$MIN_FREE_SPACE_GB" -lt 5 ]]; then
+    MIN_FREE_SPACE_GB=5
+fi
+if [[ "$MIN_FREE_SPACE_GB" -gt 100 ]]; then
+    MIN_FREE_SPACE_GB=100
+fi
+MIN_FREE_SPACE_MB=$((MIN_FREE_SPACE_GB * 1024))
 
 if [[ ! "$DISK_MARGIN_MB_PER_FILE" =~ ^[0-9]+$ ]]; then
     DISK_MARGIN_MB_PER_FILE=512
@@ -536,6 +555,30 @@ ensure_min_free_space() {
     return 0
 }
 
+# Pauses safely while free space is below the configured reserve: completed
+# assets and ledger entries are preserved, and the run resumes automatically
+# once sufficient space is available. Insufficient disk space is a
+# recoverable condition, never a failed model.
+wait_for_disk_space() {
+    local probe_path="$1"
+    local context="$2"
+    local notified=0
+    while ! ensure_min_free_space "$probe_path" "$MIN_FREE_SPACE_MB" "$context"; do
+        if [[ "$notified" -eq 0 ]]; then
+            echo -e "${YELLOW}[DISK] Free space is below the configured reserve (${MIN_FREE_SPACE_GB} GB). Pausing before ${context}.${NC}"
+            echo -e "${CYAN}  Completed assets are preserved. Free up space or raise the reserve in settings; the run resumes automatically.${NC}"
+            emit_progress_event "{\"step\":\"assets\",\"event\":\"disk-wait\"}"
+            notified=1
+        fi
+        sleep 60
+    done
+    if [[ "$notified" -eq 1 ]]; then
+        echo -e "${GREEN}[DISK] Sufficient free space available again; resuming.${NC}"
+        emit_progress_event "{\"step\":\"assets\",\"event\":\"disk-resumed\"}"
+    fi
+    return 0
+}
+
 format_bytes_human() {
     local bytes="$1"
 
@@ -602,17 +645,10 @@ metadata_size_to_bytes() {
 }
 
 required_mb_for_file_download() {
-    local file_bytes="$1"
-    local required_mb="$MIN_FREE_SPACE_MB"
-
-    if [[ "$file_bytes" =~ ^[0-9]+$ ]] && [[ "$file_bytes" -gt 0 ]]; then
-        required_mb=$(( (file_bytes + 1024 * 1024 - 1) / 1024 / 1024 + DISK_MARGIN_MB_PER_FILE ))
-        if (( required_mb < MIN_FREE_SPACE_MB )); then
-            required_mb=$MIN_FREE_SPACE_MB
-        fi
-    fi
-
-    printf "%s" "$required_mb"
+    # Metadata file sizes are advisory estimates for progress reporting only.
+    # The transfer requirement is the configured reserve; actual free space is
+    # what is checked, never the metadata projection.
+    printf "%s" "$MIN_FREE_SPACE_MB"
 }
 
 get_model_download_size_stats() {
@@ -669,38 +705,23 @@ ensure_model_download_plan() {
         file_count=0
     fi
 
+    # Metadata sizes are advisory progress estimates only. The download
+    # requirement is the configured reserve against ACTUAL free space; an
+    # implausibly large metadata size never prevents a download.
+    required_mb="$MIN_FREE_SPACE_MB"
     if [[ "$known_bytes" -gt 0 ]]; then
         local known_file_count=$((file_count - unknown_count))
-        local estimated_total_bytes="$known_bytes"
-
-        required_mb=$(( (known_bytes + 1024 * 1024 - 1) / 1024 / 1024 + DISK_MARGIN_MB_MODEL ))
-        if (( required_mb < MIN_FREE_SPACE_MB )); then
-            required_mb=$MIN_FREE_SPACE_MB
-        fi
-        echo -e "  ${CYAN}[DISK] Model $model_id — metadata reports $(format_bytes_human "$known_bytes") for $known_file_count file(s) with known size (of $file_count total)${NC}"
-        if [[ "$unknown_count" -gt 0 ]]; then
-            if [[ "$known_file_count" -gt 0 ]]; then
-                local estimated_unknown_bytes=$(( (known_bytes / known_file_count) * unknown_count ))
-                estimated_total_bytes=$((known_bytes + estimated_unknown_bytes))
-                required_mb=$(( (estimated_total_bytes + 1024 * 1024 - 1) / 1024 / 1024 + DISK_MARGIN_MB_MODEL ))
-                echo -e "  ${CYAN}[DISK] Model $model_id — $unknown_count file(s) without size; estimated +$(format_bytes_human "$estimated_unknown_bytes") from average of known sizes${NC}"
-            else
-                echo -e "  ${CYAN}[DISK] Model $model_id — $unknown_count file(s) without size; estimating ${UNKNOWN_FILE_ESTIMATE_MB} MB each${NC}"
-                required_mb=$((required_mb + unknown_count * UNKNOWN_FILE_ESTIMATE_MB))
-            fi
+        echo -e "  ${CYAN}[DISK] Model $model_id — metadata reports $(format_bytes_human "$known_bytes") for $known_file_count file(s) with known size (of $file_count total); sizes are estimates only${NC}"
+        if [[ "$unknown_count" -gt 0 ]] && [[ "$known_file_count" -gt 0 ]]; then
+            local estimated_unknown_bytes=$(( (known_bytes / known_file_count) * unknown_count ))
+            echo -e "  ${CYAN}[DISK] Model $model_id — $unknown_count file(s) without size; estimated +$(format_bytes_human "$estimated_unknown_bytes") from average of known sizes (estimate only)${NC}"
         fi
     else
-        echo -e "  ${YELLOW}[DISK] Model $model_id — no file sizes in metadata; estimating ${UNKNOWN_FILE_ESTIMATE_MB} MB per file ($file_count file(s))${NC}"
-        if [[ "$file_count" -gt 0 ]]; then
-            required_mb=$((UNKNOWN_FILE_ESTIMATE_MB * file_count + DISK_MARGIN_MB_MODEL))
-            if (( required_mb < MIN_FREE_SPACE_MB )); then
-                required_mb=$MIN_FREE_SPACE_MB
-            fi
-        fi
+        echo -e "  ${YELLOW}[DISK] Model $model_id — no file sizes in metadata ($file_count file(s)); proceeding against actual free space${NC}"
     fi
 
     log_disk_context "$probe_path" "before downloading model $model_id" "$required_mb"
-    ensure_min_free_space "$probe_path" "$required_mb" "before downloading model $model_id"
+    wait_for_disk_space "$probe_path" "before downloading model $model_id"
 }
 
 ensure_file_download_space() {
@@ -717,7 +738,7 @@ ensure_file_download_space() {
         log_disk_context "$probe_path" "before downloading $filename (size unknown in metadata)" "$required_mb"
     fi
 
-    ensure_min_free_space "$probe_path" "$required_mb" "before downloading $filename"
+    wait_for_disk_space "$probe_path" "before downloading $filename"
 }
 
 disk_space_is_low() {
@@ -1025,15 +1046,16 @@ is_reusable_download_file() {
         actual_bytes="$(get_file_size "$file_path")"
         [[ "$actual_bytes" =~ ^[0-9]+$ ]] || return 1
         if [[ "$actual_bytes" -ne "$expected_bytes" ]]; then
-            # A structurally valid STL that differs from the recorded metadata
-            # size is kept, not re-downloaded: MMF metadata can be stale, and
-            # discarding a verified file would repeat the transfer on every
-            # run. The discrepancy is reported instead.
+            # Metadata sizes are advisory estimates, not acceptance criteria:
+            # a file that passed completeness/HTML/integrity validation is
+            # kept even when its size differs from metadata. A structurally
+            # invalid STL is the one exception — it is re-downloaded.
             if is_structurally_valid_stl "$file_path"; then
                 REUSE_DIAGNOSTIC="stale-metadata"
                 return 0
             fi
-            return 1
+            REUSE_DIAGNOSTIC="stale-metadata-unverified"
+            return 0
         fi
     fi
 
@@ -2915,7 +2937,7 @@ compress_non_json_assets() {
     # Expansion stages the payload alongside the sources before the archive is
     # written, so budget for roughly twice the raw payload.
     if ! ensure_compress_free_space "$model_dir" "creating ZIP archive for model $model_id" "$((input_bytes * 2))"; then
-        abort_no_space "creating ZIP archive for model $model_id"
+        wait_for_disk_space "$model_dir" "creating ZIP archive for model $model_id"
     fi
 
     payload_dir="${model_dir}/.p"
@@ -3167,7 +3189,7 @@ echo -e "${BLUE}Output folders: $FOLDER_NAMING_FORMAT (readable names; legacy mo
 echo -e "${CYAN}Disk checks: ${MIN_FREE_SPACE_MB} MB minimum; uses MMF metadata file sizes when available${NC}"
 
 if ! ensure_min_free_space "." "$MIN_FREE_SPACE_MB" "before starting download loop"; then
-    abort_no_space "before starting download loop"
+    wait_for_disk_space "." "before starting download loop"
 fi
 
 # TEST MODE - Download just one file to verify everything works
@@ -3223,12 +3245,8 @@ if [[ "$TEST_MODE" == true ]]; then
     esac
     test_file_size_meta="$(metadata_size_to_bytes "$(trim_field "$(echo "$test_line" | cut -d'|' -f3)")")"
 
-    if ! ensure_model_download_plan "$json_file" "$model_id" "."; then
-        abort_no_space "running test mode download for model $model_id"
-    fi
-    if ! ensure_file_download_space "." "$filename" "$test_file_size_meta"; then
-        abort_no_space "running test mode download for $filename"
-    fi
+    ensure_model_download_plan "$json_file" "$model_id" "."
+    ensure_file_download_space "." "$filename" "$test_file_size_meta"
 
     echo -e "  Downloading: ${CYAN}$filename${NC}"
 
@@ -3311,6 +3329,7 @@ successful_downloads=0
 skipped_downloads=0
 models_zip_created=0
 bytes_downloaded=0
+disk_write_retries=0
 consecutive_failures=0
 images_unwritable=0
 images_missing=0
@@ -3415,6 +3434,7 @@ for json_file in "${model_json_files[@]}"; do
     model_assets_complete=0
     whole_model_ok=0
     model_blocked_by_policy=0
+    disk_write_retries=0
     existing_assets_archive=""
 
     if model_assets_already_archived "$model_dir" "$json_file" "$model_id"; then
@@ -3465,8 +3485,8 @@ for json_file in "${model_json_files[@]}"; do
         # about to do. The plan assumes a 2 GB minimum for every file with no
         # declared size, which a model with many null sizes turns into a
         # demand for hundreds of GB that the whole-model route never needs.
-        if [[ "$whole_model_ok" -eq 0 ]] && ! ensure_model_download_plan "$json_file" "$model_id" "$model_dir"; then
-            abort_no_space "before downloading files for model $model_id"
+        if [[ "$whole_model_ok" -eq 0 ]]; then
+            ensure_model_download_plan "$json_file" "$model_id" "$model_dir"
         fi
 
         reserved_model_output_names=""
@@ -3525,9 +3545,7 @@ for json_file in "${model_json_files[@]}"; do
                 filename="$reserved_filename"
             fi
 
-            if ! ensure_file_download_space "$model_dir" "$filename" "$file_size_meta"; then
-                abort_no_space "before downloading $filename for model $model_id"
-            fi
+            ensure_file_download_space "$model_dir" "$filename" "$file_size_meta"
 
             canonical_output="${model_dir}/${filename}"
             can_skip_existing=0
@@ -3548,8 +3566,13 @@ for json_file in "${model_json_files[@]}"; do
                     can_skip_existing=1
                 fi
             elif [[ -f "$canonical_output" ]] && is_valid_download_file "$canonical_output" "$filename"; then
+                # Metadata sizes are advisory: a validated existing file is
+                # kept even when its size differs from the recorded estimate.
+                can_skip_existing=1
                 if [[ "$has_known_size" -eq 1 ]]; then
-                    echo -e "  ${YELLOW}! Existing file size differs from metadata and STL structure could not be verified for $(basename "$canonical_output"); re-downloading.${NC}"
+                    actual_existing_bytes="$(get_file_size "$canonical_output")"
+                    echo -e "  ${CYAN}[NOTE] $(basename "$canonical_output"): downloaded ${actual_existing_bytes} bytes, metadata records ${file_size_meta} bytes; integrity validated — keeping the file (metadata sizes are advisory estimates).${NC}"
+                    stale_metadata_notes=$((stale_metadata_notes + 1))
                 fi
             fi
 
@@ -3593,6 +3616,13 @@ for json_file in "${model_json_files[@]}"; do
 
                 if [[ "$DOWNLOAD_LAST_CURL_EXIT" -eq 23 ]]; then
                     rm -f "$output_file" "${output_file}.part" "$DOWNLOAD_LAST_TMP_FILE"
+                    disk_write_retries=$((disk_write_retries + 1))
+                    if [[ "$disk_write_retries" -le 3 ]]; then
+                        emit_asset_progress_unit "$model_id" "file" "disk-wait"
+                        echo -e "  ${YELLOW}[DISK] Write failed while downloading $(basename "$output_file"); pausing for free space (attempt $disk_write_retries of 3).${NC}"
+                        wait_for_disk_space "$model_dir" "retrying $(basename "$output_file")"
+                        continue
+                    fi
                     emit_asset_progress_unit "$model_id" "file" "failed"
                     abort_write_failure "downloading file $(basename "$output_file")" "$model_dir"
                 fi

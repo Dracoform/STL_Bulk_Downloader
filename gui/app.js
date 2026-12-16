@@ -40,6 +40,9 @@ const elements = {
     openDownloadRootBtn: document.getElementById("openDownloadRootBtn"),
     downloadHistoryList: document.getElementById("downloadHistoryList"),
     testModeCheck: document.getElementById("testModeCheck"),
+    minFreeDiskSpace: document.getElementById("minFreeDiskSpace"),
+    minFreeDiskSpaceValue: document.getElementById("minFreeDiskSpaceValue"),
+    workspaceFreeSpace: document.getElementById("workspaceFreeSpace"),
     autoLoadMyIdsBtn: document.getElementById("autoLoadMyIdsBtn"),
     resetBatchProgressBtn: document.getElementById("resetBatchProgressBtn"),
     clearCatalogBtn: document.getElementById("clearCatalogBtn"),
@@ -2308,6 +2311,7 @@ function getSettingsSnapshot() {
         batchSizeSelection: getBatchSizeSelection(),
         batchProgress: getBatchProgressSnapshot(),
         testModeCheck: elements.testModeCheck.checked,
+        minFreeDiskSpaceGb: Number(elements.minFreeDiskSpace.value),
         autoBatchEnabled: elements.autoBatchCheck ? elements.autoBatchCheck.checked : false,
         autoBatchPauseMinutes: elements.autoBatchPause
             ? Math.max(0, parseInt(elements.autoBatchPause.value, 10) || 0)
@@ -2364,6 +2368,14 @@ function applySettingsToForm(settings) {
     elements.testModeCheck.checked = typeof settings.testModeCheck === "boolean"
         ? settings.testModeCheck
         : elements.testModeCheck.checked;
+    elements.minFreeDiskSpace.value = String(Number.isFinite(Number(settings.minFreeDiskSpaceGb))
+        ? Math.max(5, Math.min(100, Math.round(Number(settings.minFreeDiskSpaceGb) / 5) * 5))
+        : 10);
+    elements.minFreeDiskSpaceValue.textContent = `${elements.minFreeDiskSpace.value} GB`;
+    elements.minFreeDiskSpace.addEventListener("input", () => {
+        elements.minFreeDiskSpaceValue.textContent = `${elements.minFreeDiskSpace.value} GB`;
+        scheduleSettingsSave();
+    });
 
     if (elements.autoBatchCheck && typeof settings.autoBatchEnabled === "boolean") {
         elements.autoBatchCheck.checked = settings.autoBatchEnabled;
@@ -3148,6 +3160,11 @@ async function refreshWorkspaceStatus() {
         element.textContent = result?.ok
             ? `Workspace ready (${result.path || workspace})`
             : `Workspace NOT ready: ${result?.message || "enter a valid, writable folder path"}`;
+        if (elements.workspaceFreeSpace) {
+            elements.workspaceFreeSpace.textContent = Number.isFinite(result?.freeBytes)
+                ? `Available on this volume: ${(result.freeBytes / 1024 ** 3).toFixed(1)} GB`
+                : "";
+        }
     } catch (_error) {
         element.hidden = true;
     }

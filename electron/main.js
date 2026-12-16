@@ -105,7 +105,14 @@ function validateAndConfigureWorkspace(rawPath) {
             message: `The folder failed the safety check: ${String(error && error.message ? error.message : error)}`
         };
     }
-    return { ok: true, authorized: true, writable: true, path: physical };
+    let freeBytes;
+    try {
+        const stats = fs.statfsSync(physical);
+        freeBytes = stats.bsize * stats.bavail;
+    } catch (_error) {
+        freeBytes = undefined;
+    }
+    return { ok: true, authorized: true, writable: true, path: physical, freeBytes };
 }
 const downloadHistory = createDownloadHistory(folderGrants);
 const MODEL_JSON_MAX_BYTES = 16 * 1024 * 1024;
@@ -169,6 +176,7 @@ const DEFAULT_SETTINGS = {
         lastRunDownloadRoot: ""
     },
     testModeCheck: true,
+    minFreeDiskSpaceGb: 10,
     autoBatchEnabled: false,
     autoBatchPauseMinutes: 20,
     autoBatchSubfolders: true,
@@ -247,6 +255,9 @@ function sanitizeSettings(raw) {
         batchSizeSelection: sanitizeBatchSizeSelection(source.batchSizeSelection),
         batchProgress: sanitizeBatchProgress(source.batchProgress),
         testModeCheck: typeof source.testModeCheck === "boolean" ? source.testModeCheck : DEFAULT_SETTINGS.testModeCheck,
+        minFreeDiskSpaceGb: Number.isFinite(Number(source.minFreeDiskSpaceGb))
+            ? Math.max(5, Math.min(100, Math.round(Number(source.minFreeDiskSpaceGb) / 5) * 5))
+            : DEFAULT_SETTINGS.minFreeDiskSpaceGb,
         // This function rebuilds the object from a fixed key list, so anything
         // missing here is dropped on save no matter what the renderer sent.
         autoBatchEnabled: typeof source.autoBatchEnabled === "boolean"
@@ -531,10 +542,14 @@ function bindShopProfile(profile) {
 }
 
 function getRateLimitEnv() {
+    const settings = loadSettingsFromDisk();
     return {
         MMF_METADATA_DELAY_SEC: String(RATE_LIMITS.metadataDelaySec),
         MMF_STL_FILE_DELAY_SEC: String(RATE_LIMITS.stlFileDelaySec),
-        MMF_IMAGE_DELAY_SEC: String(RATE_LIMITS.imageDelaySec)
+        MMF_IMAGE_DELAY_SEC: String(RATE_LIMITS.imageDelaySec),
+        // Configurable disk reserve (GB, 5-100, default 10). Metadata file
+        // sizes are advisory estimates and never acceptance criteria.
+        MMF_MIN_FREE_SPACE_GB: String(settings.minFreeDiskSpaceGb)
     };
 }
 
