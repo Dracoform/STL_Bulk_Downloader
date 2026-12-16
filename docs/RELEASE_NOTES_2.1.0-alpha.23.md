@@ -1,4 +1,4 @@
-# Bulk Downloader 2.1.0-alpha.22 (Windows x64, development prerelease)
+# Bulk Downloader 2.1.0-alpha.23 (Windows x64, development prerelease)
 
 ## Root cause: the generated model archive was accepted as proof of completeness
 
@@ -37,6 +37,17 @@ zip files on disk)
 4. Model with two creator archives, one missing: recover only that one.
 5. Existing completion ledger with missing required local assets: the
    ledger never falsifies completeness.
+
+### Windows CI fix carried into this release
+
+The creator-archive verification is jq-driven, and jq on Windows emits CRLF
+line endings, which broke both the filename matching and the numeric
+comparisons in the verification loop (the gate silently deactivated — this
+also masked the feature on Windows CI). The verification now strips CR from
+all jq output, the verify-count is fail-closed (an incompletely enumerated
+declared-archive list marks the model incomplete), and the Windows workflow
+installs jq before running the shell suites, whose harness now fails loudly
+when jq is missing.
 
 ## Verification
 
