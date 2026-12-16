@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld("desktopApi", {
     nextBatchFolder: (payload) => ipcRenderer.invoke("desktop:next-batch-folder", payload),
     scanDownloadedIds: (payload) => ipcRenderer.invoke("desktop:scan-downloaded-ids", payload),
     recordDownloadedIds: (payload) => ipcRenderer.invoke("desktop:record-downloaded-ids", payload),
+    migrateArchiveLayout: (payload) => ipcRenderer.invoke("desktop:migrate-archive-layout", payload),
     pickDirectory: (payload) => ipcRenderer.invoke("desktop:pick-directory", payload),
     openPath: (payload) => ipcRenderer.invoke("desktop:open-path", payload),
     listModelJsonFiles: (payload) => ipcRenderer.invoke("desktop:list-model-json-files", payload),

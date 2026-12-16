@@ -12,6 +12,7 @@ const { createWorkflowLogFilter } = require("./workflow-diagnostics");
 const { createFolderGrants } = require("./folder-grants");
 const { normalizeNativePath } = require("./native-path");
 const { createDownloadHistory } = require("./download-history");
+const layout = require("./archive-layout");
 const { ORIGINALS_DIRECTORY, MODEL_ID } = require("./mmf-originals");
 const { createOriginalsOutcomes } = require("./originals-outcomes");
 const { stopProcessGroup, waitForProcessClose } = require("./workflow-process");
@@ -1251,6 +1252,8 @@ function resolveWorkflowPaths(rawConfig) {
         scriptRoot,
         downloadsPath,
         stlFilesPath,
+        modelsPath: layout.modelsPath(downloadsPath),
+        metadataPath: layout.metadataPath(downloadsPath),
         customDownloadRoot
     };
 }
@@ -1262,6 +1265,8 @@ function getRuntimeInfo(rawConfig) {
         scriptRoot: resolved.scriptRoot,
         downloadsPath: resolved.downloadsPath,
         stlFilesPath: resolved.stlFilesPath,
+        modelsPath: resolved.modelsPath,
+        metadataPath: resolved.metadataPath,
         originalsPath: isMac ? path.join(resolved.downloadsPath, ORIGINALS_DIRECTORY) : "",
         downloadRoot: resolved.customDownloadRoot,
         usingDefaultDownloadRoot: !resolved.customDownloadRoot,
@@ -2143,7 +2148,7 @@ function buildStepPlan(stepKey, rawConfig, permissions) {
     }
 
     if (stepKey === "step3") {
-        const basePath = cleanInputPath(config.basePath || saved.basePath) || stlFilesPath;
+        const basePath = cleanInputPath(config.basePath || saved.basePath) || resolved.modelsPath;
         const extractInPlace = parseBoolean(
             config.extractInPlace !== undefined ? config.extractInPlace : saved.extractInPlace,
             true
@@ -2213,7 +2218,7 @@ function buildStepPlan(stepKey, rawConfig, permissions) {
 
     if (stepKey === "step4") {
         const jsonPath = cleanInputPath(config.jsonPath || saved.jsonPath) || downloadsPath;
-        const foldersPath = cleanInputPath(config.foldersPath || saved.foldersPath) || stlFilesPath;
+        const foldersPath = cleanInputPath(config.foldersPath || saved.foldersPath) || resolved.modelsPath;
         const namingFormatSource = config.namingFormat || saved.namingFormat;
         const namingFormat = namingFormatSource === "NAME_ONLY" ? "NAME_ONLY" : "ID_NAME";
         const maxNameLengthInput = Number.parseInt(
@@ -2416,6 +2421,47 @@ handleDesktopIpc("desktop:record-downloaded-ids", async (_event, payload) => {
         return { ok: false, code: "stale-session" };
     }
     return downloadHistory.recordDownloadedIds(payload, credentialScope(desktopCredentials.getSession()));
+});
+
+// Explicit, user-confirmed migration of the flat archive layout into the
+// hierarchical models/<Creator>/<Model>/ structure. Two phases, both driven
+// from the renderer: "preview" prints the plan and changes nothing, "apply"
+// executes it (resumable via the script's journal). The renderer shows the
+// preview and asks for confirmation before requesting "apply".
+handleDesktopIpc("desktop:migrate-archive-layout", async (_event, payload) => {
+    const mode = payload && payload.mode === "apply" ? "apply" : "preview";
+    if (mode === "apply" && (activeRunId || pipelineRunning)) {
+        return { ok: false, message: "A download is active or paused. Stop it before migrating the archive layout." };
+    }
+    const bashPath = getBashExecutablePath();
+    if (!bashPath) {
+        return { ok: false, message: isWindows ? "Bash was not found. Install Git Bash first." : "Bash was not found." };
+    }
+    const scriptPath = path.join(scriptRoot, "mmf-migrate-layout.sh");
+    if (!fs.existsSync(scriptPath)) {
+        return { ok: false, message: "Migration script not found." };
+    }
+    const resolved = resolveWorkflowPaths(payload || {});
+    if (!fs.existsSync(resolved.downloadsPath)) {
+        return { ok: false, message: "The download workspace folder does not exist yet." };
+    }
+    const run = runCommand(
+        bashPath,
+        [toBashScriptPath(scriptPath), `--${mode}`, toBashScriptPath(resolved.downloadsPath)],
+        30 * 60 * 1000,
+        {}
+    );
+    const output = [run.stdout, run.stderr].filter(Boolean).join("\n").trim();
+    if (run.status === 3) {
+        return { ok: true, nothingToMigrate: true, output };
+    }
+    if (run.status === 4) {
+        return { ok: true, conflicts: true, output };
+    }
+    if (run.status === 0) {
+        return { ok: true, output };
+    }
+    return { ok: false, output, message: `Migration ${mode} failed (exit ${run.status}).${output ? " Details in the returned output." : ""}` };
 });
 
 handleDesktopIpc("desktop:pick-directory", async (_event, payload) => {

@@ -10,7 +10,7 @@
 # - Close any Windows Explorer windows viewing the files
 #
 # Usage:
-# 1. Update $BASE_PATH variable below to point to your stl_files directory
+# 1. Update $BASE_PATH variable below to point to your models directory
 # 2. Choose extraction mode (in-place or separate folders)
 # 3. Run: .\extract_all_zips.ps1
 
@@ -39,7 +39,7 @@ Write-Host ""
 # Validate base path exists
 if (-not (Test-Path -LiteralPath $BASE_PATH)) {
     Write-Host "ERROR: Base path does not exist: $BASE_PATH" -ForegroundColor Red
-    Write-Host "Please update the `$BASE_PATH variable in this script to point to your stl_files directory" -ForegroundColor Yellow
+    Write-Host "Please update the `$BASE_PATH variable in this script to point to your models directory" -ForegroundColor Yellow
     exit 1
 }
 
@@ -167,7 +167,7 @@ Get-ChildItem -Directory | Select-Object -First 5 | ForEach-Object {
 
 # Common Issues and Solutions:
 #
-# 1. "Base path does not exist" - Update $BASE_PATH to your actual stl_files directory path
+# 1. "Base path does not exist" - Update $BASE_PATH to your actual models directory path
 # 2. "Access denied" or extraction fails - Close Windows Explorer windows viewing those folders
 # 3. Script won't run - Run: Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope CurrentUser
 # 4. Slow extraction - Large files (100MB+) take time, this is normal

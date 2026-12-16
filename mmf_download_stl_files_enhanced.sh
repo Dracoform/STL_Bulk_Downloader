@@ -63,6 +63,7 @@ source "${script_source%/*}/mmf-http.sh" || exit 90
 read_mmf_cookie || exit 90
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname "$script_source")" && pwd -P)" || exit 90
 source "$SCRIPT_DIR/mmf-archive-tools.sh" || exit 90
+source "$SCRIPT_DIR/mmf-layout.sh" || exit 90
 # ============================================================================
 
 # Configuration
@@ -1080,8 +1081,12 @@ record_missing_supplementary_asset() {
         [[ -n "$host" ]] || host="unknown-host"
     fi
 
-    local ledger_dir="${model_dir:-.}"
-    local ledger="${ledger_dir}/_missing_supplementary_assets.txt"
+    # Working metadata belongs in models/_metadata/, not beside the user's
+    # archives. The ledger is keyed by model id so migration never has to
+    # relocate it.
+    local ledger_dir="${MODELS_ROOT:-${model_dir:-.}}/_metadata"
+    mkdir -p "$ledger_dir" 2>/dev/null || true
+    local ledger="${ledger_dir}/${model_id:-unknown}_missing_supplementary_assets.txt"
     printf '%s kind=%s host=%s reason=%s model=%s asset=%s\n' \
         "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$kind" "$host" "$reason" "${model_id:-unknown}" "$asset_name" \
         >> "$ledger" 2>/dev/null || true
@@ -1089,9 +1094,11 @@ record_missing_supplementary_asset() {
 
 # Image entries a previous run recorded are re-judged by the current run:
 # images that transfer (or are already present and verified) must no longer
-# weigh down the ledger. Non-image entries are kept verbatim.
+# weigh down the ledger. Non-image entries are kept verbatim. The ledger for
+# one model lives at <models>/_metadata/<id>_missing_supplementary_assets.txt.
 prune_resolved_supplementary_assets() {
-    local ledger="${1:-}/_missing_supplementary_assets.txt"
+    local ledger_dir="${1:-}"
+    local ledger="${ledger_dir}/${2:-unknown}_missing_supplementary_assets.txt"
     [[ -f "$ledger" ]] || return 0
     local tmp="${ledger}.tmp"
     # Match the field with its delimiters: an asset NAME containing the
@@ -1664,29 +1671,86 @@ resolve_model_dir() {
     local model_id="$1"
     local json_file="$2"
     local name_hint="${3:-}"
-    local preferred=""
     local legacy="model_${model_id}"
     local existing=""
 
+    # Legacy continuity first: a model already living in the flat tree keeps
+    # receiving updates there until the explicit migration moves it. Never
+    # split a model across layouts.
+    local preferred=""
+    if [[ -d "$LEGACY_STL_ROOT" ]]; then
+        preferred=$(build_model_folder_name "$json_file" "$model_id" "$name_hint")
+        if [[ -d "$LEGACY_STL_ROOT/$preferred" ]]; then
+            printf '%s' "$LEGACY_STL_ROOT/$preferred"
+            return
+        fi
+        if [[ -d "$LEGACY_STL_ROOT/$legacy" ]]; then
+            printf '%s' "$LEGACY_STL_ROOT/$legacy"
+            return
+        fi
+        if [[ "$FOLDER_NAMING_FORMAT" != "NAME_ONLY" ]]; then
+            shopt -s nullglob
+            for existing in "$LEGACY_STL_ROOT/${model_id}_"*; do
+                if [[ -d "$existing" ]]; then
+                    shopt -u nullglob
+                    printf '%s' "$existing"
+                    return
+                fi
+            done
+            shopt -u nullglob
+        fi
+    fi
+
+    # New hierarchical layout: models/<Creator>/<Model>[_<id>]/.
+    local new_dir
+    new_dir="$(layout_resolve_model_dir "$MODELS_ROOT" "$model_id" "$json_file")"
+    if [[ -n "$new_dir" ]]; then
+        printf '%s' "$new_dir"
+        return
+    fi
+
+    # Last resort (layout resolution failed): the legacy naming scheme.
     preferred=$(build_model_folder_name "$json_file" "$model_id" "$name_hint")
-
-    if [[ -d "$preferred" ]]; then
-        printf '%s' "$preferred"
-        return
-    fi
-
-    if [[ -d "$legacy" ]]; then
-        printf '%s' "$legacy"
-        return
-    fi
-
-    if [[ "$FOLDER_NAMING_FORMAT" != "NAME_ONLY" ]] && existing=$(find_existing_model_dir_by_id "$model_id"); then
-        printf '%s' "$existing"
-        return
-    fi
-
     preferred=$(unique_model_dir_name "$preferred" "$model_id")
     printf '%s' "$preferred"
+}
+
+# Lookup-only variant used by the progress scan: finds an EXISTING directory
+# for a model (new layout or legacy flat tree) without creating anything.
+resolve_existing_model_dir() { # $1 = model id, $2 = metadata json, $3 = name hint
+    local model_id="$1"
+    local json_file="$2"
+    local name_hint="${3:-}"
+    local candidate=""
+
+    if [[ -d "$LEGACY_STL_ROOT" ]]; then
+        candidate="$LEGACY_STL_ROOT/$(build_model_folder_name "$json_file" "$model_id" "$name_hint")"
+        if [[ -d "$candidate" ]]; then
+            printf '%s' "$candidate"
+            return
+        fi
+        candidate="$LEGACY_STL_ROOT/model_${model_id}"
+        if [[ -d "$candidate" ]]; then
+            printf '%s' "$candidate"
+            return
+        fi
+        if [[ "$FOLDER_NAMING_FORMAT" != "NAME_ONLY" ]]; then
+            shopt -s nullglob
+            for candidate in "$LEGACY_STL_ROOT/${model_id}_"*; do
+                if [[ -d "$candidate" ]]; then
+                    shopt -u nullglob
+                    printf '%s' "$candidate"
+                    return
+                fi
+            done
+            shopt -u nullglob
+        fi
+    fi
+
+    candidate="$(layout_peek_model_dir "$MODELS_ROOT" "$model_id" "$json_file")"
+    if [[ -n "$candidate" ]]; then
+        printf '%s' "$candidate"
+    fi
 }
 
 unique_output_path() {
@@ -1882,27 +1946,51 @@ find_existing_assets_archive() {
     local model_dir="$1"
     local archive_base="$2"
     local candidate=""
+    # Search order: STL/ (new layout) first, then the directory root (legacy
+    # flat layout) so pre-migration models keep being recognized.
+    local -a search_dirs=()
+    if [[ -n "$model_dir" ]]; then
+        search_dirs=("$model_dir/STL" "$model_dir")
+    fi
 
     if [[ ! -d "$model_dir" ]]; then
         return 1
     fi
 
-    candidate="${model_dir}/${archive_base}.zip"
-    if is_valid_archive_file "$candidate"; then
-        printf "%s" "$candidate"
-        return 0
-    fi
-
-    shopt -s nullglob
-    for candidate in "${model_dir}/${archive_base}"*.zip; do
+    for model_dir in "${search_dirs[@]}"; do
+        if [[ ! -d "$model_dir" ]]; then
+            continue
+        fi
+        candidate="${model_dir}/${archive_base}.zip"
         if is_valid_archive_file "$candidate"; then
-            shopt -u nullglob
             printf "%s" "$candidate"
             return 0
         fi
-    done
-    shopt -u nullglob
 
+        shopt -s nullglob
+        for candidate in "${model_dir}/${archive_base}"*.zip; do
+            if is_valid_archive_file "$candidate"; then
+                shopt -u nullglob
+                printf "%s" "$candidate"
+                return 0
+            fi
+        done
+        shopt -u nullglob
+    done
+
+    return 1
+}
+
+# Locates one required asset file inside a model directory, checking STL/
+# (new layout) before the directory root (legacy flat layout).
+find_model_asset_file() { # $1 = model dir, $2 = sanitized file name
+    local model_dir="$1" name="$2"
+    for candidate in "${model_dir}/STL/$name" "${model_dir}/$name"; do
+        if [[ -f "$candidate" ]]; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    done
     return 1
 }
 
@@ -2276,11 +2364,12 @@ model_assets_already_archived() {
                 esac
                 sanitized_name="$(sanitize_filename "$(trim_field "$declared_name")")"
                 [[ -z "$sanitized_name" ]] && continue
-                if [[ ! -f "${model_dir}/${sanitized_name}" ]]; then
+                declared_path="$(find_model_asset_file "$model_dir" "$sanitized_name")"
+                if [[ -z "$declared_path" ]]; then
                     echo -e "  ${YELLOW}[VERIFY] Required creator archive is missing: ${sanitized_name}${NC}"
                     return 1
                 fi
-                if ! validate_zip_integrity "${model_dir}/${sanitized_name}"; then
+                if ! validate_zip_integrity "$declared_path"; then
                     echo -e "  ${YELLOW}[VERIFY] Required creator archive is corrupted or truncated: ${sanitized_name} (${ZIP_VALIDATE_REASON:-integrity check failed}); it will be re-downloaded.${NC}"
                     return 1
                 fi
@@ -2499,8 +2588,8 @@ count_model_progress_units() {
         image_count=0
     fi
 
-    model_dir=$(resolve_model_dir "$model_id" "$source_json" "$name_hint")
-    if model_assets_already_archived "$model_dir" "$source_json" "$model_id" "$name_hint"; then
+    model_dir="$(resolve_existing_model_dir "$model_id" "$source_json" "$name_hint")"
+    if [[ -n "$model_dir" ]] && model_assets_already_archived "$model_dir" "$source_json" "$model_id" "$name_hint"; then
         echo $((image_count + 3))
         return
     fi
@@ -2686,10 +2775,36 @@ write_compact_model_json() {
     return 1
 }
 
+# Decodes percent-encoded characters in a filename into readable text, but
+# ONLY valid %XX sequences: a literal '%' with no valid hex pair after it
+# passes through untouched (never corrupted). Control characters that result
+# from decoding are removed afterwards by sanitize_filename.
+decode_percent_name() {
+    local s="$1" out="" hex=""
+    if [[ ! "$s" == *%[0-9A-Fa-f][0-9A-Fa-f]* ]]; then
+        printf '%s' "$s"
+        return
+    fi
+    while [[ -n "$s" ]]; do
+        if [[ "$s" == "%"[0-9A-Fa-f][0-9A-Fa-f]* ]]; then
+            hex="${s:1:2}"
+            printf -v ch "\x$hex" 2>/dev/null || ch=""
+            if [[ -n "$ch" || "$hex" == "00" ]]; then
+                out+="$ch"
+                s="${s:3}"
+                continue
+            fi
+        fi
+        out+="${s:0:1}"
+        s="${s:1}"
+    done
+    printf '%s' "$out"
+}
+
 download_model_images() {
     local source_json="$1"
     local model_dir="$2"
-    local model_id="$3"
+    local images_dir_target="$3"
 
     local image_data
     image_data=$($JQ_CMD -r '.images[]? | "\((.is_primary // false) | tostring)|\((.original.url // "") | @base64)"' "$source_json" 2>/dev/null)
@@ -2699,7 +2814,7 @@ download_model_images() {
         return 0
     fi
 
-    local images_dir="${model_dir}/images"
+    local images_dir="${images_dir_target:-${model_dir}/Images}"
     mkdir -p "$images_dir"
 
     local image_index=0
@@ -2715,6 +2830,13 @@ download_model_images() {
         local url_without_query="${image_url%%\?*}"
         local original_name
         original_name=$(basename "$url_without_query")
+
+        # MMF image URLs often carry percent-encoded names ("My%20Render.jpg").
+        # Decode them into readable local filenames where safe: only valid
+        # %XX sequences are decoded, everything else (including stray '%')
+        # passes through untouched; sanitize_filename then removes any
+        # characters the filesystem cannot store.
+        original_name="$(decode_percent_name "$original_name")"
 
         if [[ -z "$original_name" ]]; then
             original_name="image_${image_index}.bin"
@@ -3216,6 +3338,18 @@ echo -e "${CYAN}   Bulk Downloader — STL/ZIP (Enhanced Edition)        ${NC}"
 echo -e "${CYAN}========================================================${NC}"
 echo ""
 
+# Workspace layout roots. The legacy flat stl_files/ tree remains recognized
+# (and keeps receiving downloads for models that already live there) until
+# the user runs the explicit migration. Step-1 working metadata lives in
+# models/_metadata/ (new) with the legacy workspace root still searched.
+WORKSPACE_ROOT="$PWD"
+MODELS_ROOT="$WORKSPACE_ROOT/models"
+LEGACY_STL_ROOT="$WORKSPACE_ROOT/stl_files"
+declare -a METADATA_SEARCH_DIRS=("$MODELS_ROOT/_metadata" "$WORKSPACE_ROOT")
+if [[ -n "${MMF_METADATA_DIR:-}" && -d "$MMF_METADATA_DIR" ]]; then
+    METADATA_SEARCH_DIRS=("$MMF_METADATA_DIR" "${METADATA_SEARCH_DIRS[@]}")
+fi
+
 # Validate cookie before doing anything else
 echo -e "${BLUE}Validating cookie configuration...${NC}"
 if ! validate_cookie; then
@@ -3223,8 +3357,15 @@ if ! validate_cookie; then
 fi
 echo ""
 
-# Check if we're in the correct directory (should contain JSON files)
-if ! ls model_*.json 1> /dev/null 2>&1; then
+# Check if metadata is available (new layout models/_metadata/ or legacy root)
+metadata_found=0
+for metadata_dir in "${METADATA_SEARCH_DIRS[@]}"; do
+    if ls "$metadata_dir"/model_*.json >/dev/null 2>&1; then
+        metadata_found=1
+        break
+    fi
+done
+if [[ "$metadata_found" -ne 1 ]]; then
     echo -e "${RED}Error: No model JSON files found. Run the metadata downloader first (Step 1).${NC}"
     exit 1
 fi
@@ -3251,9 +3392,9 @@ if [[ "$TEST_MODE" == false ]]; then
     echo "[ZIP] Using ${archive_tools%%$'\n'*} and ${archive_tools#*$'\n'}"
 fi
 
-# Create STL downloads directory
-mkdir -p stl_files
-cd stl_files || exit
+# Create the hierarchical models directory and work inside it.
+mkdir -p "$MODELS_ROOT"
+cd "$MODELS_ROOT" || exit
 # From here on the run owns partial files on disk; make sure Ctrl+C does not
 # leave them behind.
 trap cleanup_on_interrupt INT TERM
@@ -3262,23 +3403,53 @@ cleanup_orphan_part_files
 
 load_model_ids_filter
 
-# Count JSON files selected for this run.
+# Locates the metadata file for one model id across the known locations
+# (the sanitized scan view is preferred: it is the same file Step 2 reads).
+find_metadata_file_for_id() { # $1 = model id
+    local id="$1"
+    local view="$METADATA_VIEW/model_${id}.json"
+    if [[ -f "$view" ]]; then
+        printf '%s' "$view"
+        return
+    fi
+    local dir
+    for dir in "${METADATA_SEARCH_DIRS[@]}"; do
+        if [[ -f "$dir/model_${id}.json" ]]; then
+            printf '%s' "$dir/model_${id}.json"
+            return
+        fi
+    done
+    printf '%s' "$METADATA_VIEW/model_${id}.json"
+}
+
+# Count JSON files selected for this run. Metadata lives in models/_metadata/
+# (new layout); the legacy workspace root is still read so older libraries
+# keep working until they are migrated.
 shopt -s nullglob
 model_json_files=()
 METADATA_VIEW="$(mktemp -d "${TMPDIR:-/tmp}/mmf-metadata.XXXXXX")" || exit 23
 trap 'rm -rf -- "$METADATA_VIEW"' EXIT
-for json_candidate in ../model_*.json; do
-    json_name="${json_candidate##*/}"
-    [[ "$json_name" =~ ^model_([0-9]+)\.json$ ]] || continue
-    json_model_id="${BASH_REMATCH[1]}"
-    if is_model_id_selected "$json_model_id"; then
-        safe_json="$METADATA_VIEW/$json_name"
-        if ! "$JQ_CMD" -e -f "$SCRIPT_DIR/mmf-metadata.jq" -- "$json_candidate" > "$safe_json" 2>/dev/null; then
-            echo "[MMF] Download incomplete: unreadable metadata for model $json_model_id." >&2
-            exit 90
+metadata_seen_files=()
+for metadata_dir in "${METADATA_SEARCH_DIRS[@]}"; do
+    for json_candidate in "$metadata_dir"/model_*.json; do
+        json_name="${json_candidate##*/}"
+        # The same id can exist in both locations; the _metadata copy wins
+        # (it is enumerated first) and duplicates are skipped.
+        case " ${metadata_seen_files[*]-} " in
+            *" $json_name "*) continue ;;
+        esac
+        [[ "$json_name" =~ ^model_([0-9]+)\.json$ ]] || continue
+        json_model_id="${BASH_REMATCH[1]}"
+        if is_model_id_selected "$json_model_id"; then
+            safe_json="$METADATA_VIEW/$json_name"
+            if ! "$JQ_CMD" -e -f "$SCRIPT_DIR/mmf-metadata.jq" -- "$json_candidate" > "$safe_json" 2>/dev/null; then
+                echo "[MMF] Download incomplete: unreadable metadata for model $json_model_id." >&2
+                exit 90
+            fi
+            model_json_files+=("$safe_json")
+            metadata_seen_files+=("$json_name")
         fi
-        model_json_files+=("$safe_json")
-    fi
+    done
 done
 shopt -u nullglob
 
@@ -3480,7 +3651,10 @@ scan_facts=$($JQ_CMD -r '
 while IFS=$'\001' read -r scan_id scan_dl scan_img scan_name; do
     [[ -z "$scan_id" ]] && continue
     scan_index=$((scan_index + 1))
-    model_units=$(count_model_progress_units "model_${scan_id}.json" "$scan_id" "$scan_dl" "$scan_img" "$scan_name")
+    # The scan metadata file may live in models/_metadata/ (new layout) or the
+    # legacy workspace root; the sanitized view already exists either way.
+    scan_json="$(find_metadata_file_for_id "$scan_id")"
+    model_units=$(count_model_progress_units "$scan_json" "$scan_id" "$scan_dl" "$scan_img" "$scan_name")
     if [[ "$model_units" =~ ^[0-9]+$ ]]; then
         ASSET_PROGRESS_TOTAL_UNITS=$((ASSET_PROGRESS_TOTAL_UNITS + model_units))
     fi
@@ -3538,13 +3712,17 @@ for json_file in "${model_json_files[@]}"; do
         continue
     fi
 
-    # Create directory for this model (readable name; falls back to legacy model_<id> if present)
+    # Create directory for this model: models/<Creator>/<Model>/ in the new
+    # layout, or the model's legacy flat directory if it already lives there.
     final_model_dir=$(resolve_model_dir "$model_id" "$json_file")
     model_dir=$(prepare_model_staging_dir "$model_id" "$final_model_dir")
     ACTIVE_STAGING_DIR="$model_dir"
-    mkdir -p "$model_dir"
+    # STL files and archives live in STL/, preview images in Images/.
+    MODEL_STL_DIR="$model_dir/STL"
+    MODEL_IMAGES_DIR="$model_dir/Images"
+    mkdir -p "$MODEL_STL_DIR"
     if [[ "$final_model_dir" != "model_${model_id}" ]]; then
-        echo -e "  ${CYAN}Using folder: ${final_model_dir}/${NC}"
+        echo -e "  ${CYAN}Using folder: ${final_model_dir}${NC}"
     fi
     model_file_successful_downloads=0
     model_assets_complete=0
@@ -3579,7 +3757,7 @@ for json_file in "${model_json_files[@]}"; do
         continue
     elif [[ "$model_assets_complete" -eq 0 ]]; then
         whole_model_ok=0
-        if [[ "$WHOLE_MODEL_ROUTE" == "1" ]] && try_whole_model_archive "$model_dir" "$model_id" "$json_file"; then
+        if [[ "$WHOLE_MODEL_ROUTE" == "1" ]] && try_whole_model_archive "$MODEL_STL_DIR" "$model_id" "$json_file"; then
             whole_model_ok=1
             models_zip_created=$((models_zip_created + 1))
             total_downloads=$((total_downloads + 1))
@@ -3681,7 +3859,7 @@ for json_file in "${model_json_files[@]}"; do
 
             ensure_file_download_space "$model_dir" "$filename" "$file_size_meta"
 
-            canonical_output="${model_dir}/${filename}"
+            canonical_output="${MODEL_STL_DIR}/${filename}"
             can_skip_existing=0
             has_known_size=0
             if [[ "$file_size_meta" =~ ^[0-9]+$ ]] && [[ "$file_size_meta" -gt 0 ]]; then
@@ -3726,7 +3904,7 @@ for json_file in "${model_json_files[@]}"; do
                 rm -f "$canonical_output"
             fi
 
-            output_file="$(unique_output_path "$model_dir" "$filename")"
+            output_file="$(unique_output_path "$MODEL_STL_DIR" "$filename")"
 
             total_downloads=$((total_downloads + 1))
 
@@ -3919,14 +4097,14 @@ for json_file in "${model_json_files[@]}"; do
 
     # Download images only when the model has at least one successfully downloaded file.
     # Previous runs' image entries are re-judged: resolved ones leave the ledger.
-    prune_resolved_supplementary_assets "$model_dir"
-    download_model_images "$json_file" "$model_dir" "$model_id"
+    prune_resolved_supplementary_assets "$MODELS_ROOT/_metadata" "$model_id"
+    download_model_images "$json_file" "$model_dir" "$MODEL_IMAGES_DIR"
 
-    # Compress only model root files to a zip archive; images stay in model_<id>/images
+    # Compress the STL files to a zip archive; images stay in Images/
     if [[ "$model_assets_complete" -eq 1 ]]; then
         zip_reused_local=$((zip_reused_local + 1))
         emit_asset_progress_unit "$model_id" "zip" "skipped"
-    elif compress_non_json_assets "$model_dir" "$json_file" "$model_id"; then
+    elif compress_non_json_assets "$MODEL_STL_DIR" "$json_file" "$model_id"; then
         zip_created_local=$((zip_created_local + 1))
         emit_asset_progress_unit "$model_id" "zip" "created"
     else
@@ -4002,7 +4180,7 @@ if [[ "$images_unwritable" -gt 0 ]]; then
 fi
 if [[ "$images_missing" -gt 0 ]]; then
     echo -e "${YELLOW}Preview images unavailable (skipped, recorded, run continued): $images_missing${NC}"
-    echo -e "${CYAN}  See _missing_supplementary_assets.txt in the affected model folders. Later runs retry them automatically.${NC}"
+    echo -e "${CYAN}  See models/_metadata/<model_id>_missing_supplementary_assets.txt. Later runs retry them automatically.${NC}"
 fi
 if [[ "$stale_metadata_notes" -gt 0 ]]; then
     echo -e "${CYAN}Files whose size differs from the recorded metadata (kept, structure verified): $stale_metadata_notes${NC}"
@@ -4023,7 +4201,7 @@ fi
 if [[ "$supplementary_failed_downloads" -gt 0 ]] && [[ "$required_failed_downloads" -le 0 ]] && [[ "$models_blocked_by_policy" -le 0 ]]; then
     echo -e "${GREEN}All $models_completed_successfully models backed up successfully. $supplementary_failed_downloads supplementary images unavailable.${NC}"
 fi
-echo -e "${BLUE}Output structure: stl_files/<id>_<model_name>/model_<id>.json + <model_name>.zip + images/${NC}"
+echo -e "${BLUE}Output structure: models/<Creator>/<Model>/{STL/ archives, Images/ previews, model_<id>.json}${NC}"
 echo ""
 
 echo "Sample of generated directories:"

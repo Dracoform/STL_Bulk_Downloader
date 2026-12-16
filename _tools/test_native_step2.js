@@ -68,6 +68,7 @@ test("full Step 2 stops before creating output when archive tools are unavailabl
     const script = path.join(dir, path.basename(step2));
     fs.copyFileSync(step2, script);
     fs.copyFileSync(path.join(repository, "mmf-http.sh"), path.join(dir, "mmf-http.sh"));
+    fs.copyFileSync(path.join(repository, "mmf-layout.sh"), path.join(dir, "mmf-layout.sh"));
     fs.writeFileSync(path.join(dir, "mmf-archive-tools.sh"), "resolve_step2_archive_tools() { return 1; }\n");
     fs.writeFileSync(path.join(dir, "model_42.json"), '{"id":42}');
     const result = bash([script], {
@@ -77,7 +78,7 @@ test("full Step 2 stops before creating output when archive tools are unavailabl
     });
     assert.equal(result.status, 90, result.stderr + result.stdout);
     assert.match(result.stderr, /requires executable zip and unzip/);
-    assert.equal(fs.existsSync(path.join(dir, "stl_files")), false);
+    assert.equal(fs.existsSync(path.join(dir, "models")), false);
 });
 
 test("full Step 2 packages loose meshes on native Bash and resumes without another transfer", {
@@ -126,7 +127,7 @@ console.log("200");
     });
     const first = run();
     assert.equal(first.status, 0, first.stderr + first.stdout);
-    const archive = path.join(workspace, "stl_files", "42_Synthetic_Model", "Synthetic_Model.zip");
+    const archive = path.join(workspace, "models", "Unknown Creator", "Synthetic Model", "STL", "Synthetic_Model.zip");
     const contents = spawnSync("/usr/bin/unzip", ["-Z1", archive], { encoding: "utf8" });
     assert.equal(contents.status, 0, first.stderr + first.stdout + contents.stderr);
     assert.match(first.stdout, /Using \/usr\/bin\/zip and \/usr\/bin\/unzip/);

@@ -3230,15 +3230,17 @@ function getActiveDownloadsPath() {
 }
 
 function getActiveStlFilesPath() {
+    // The archive layout default is now the hierarchical models/ tree; a
+    // saved settings value (legacy stl_files path) still takes precedence.
     const downloadsPath = getActiveDownloadsPath();
     if (downloadsPath && runtimePlatform === "darwin") return `${downloadsPath.replace(/\/+$/, "")}/MMF Originals`;
     if (downloadsPath) {
         if (downloadsPath.endsWith("\\") || downloadsPath.endsWith("/")) {
-            return `${downloadsPath}stl_files`;
+            return `${downloadsPath}models`;
         }
 
         const separator = downloadsPath.includes("\\") && !downloadsPath.includes("/") ? "\\" : "/";
-        return `${downloadsPath}${separator}stl_files`;
+        return `${downloadsPath}${separator}models`;
     }
 
     if (runtimeInfoCache && runtimeInfoCache.stlFilesPath) {
@@ -3439,7 +3441,7 @@ function updatePathHelperHint() {
     if (downloadRoot) {
         elements.pathHelperHint.textContent = `Selected download folder: ${downloadRoot}`;
         if (basePath && jsonPath && foldersPath) {
-            elements.pathHelperHint.textContent += " | BASE_PATH/FOLDERS_PATH should usually be stl_files under this folder.";
+            elements.pathHelperHint.textContent += " | BASE_PATH/FOLDERS_PATH should usually be the models folder under this folder.";
         }
         return;
     }
@@ -3449,7 +3451,7 @@ function updatePathHelperHint() {
         return;
     }
 
-    elements.pathHelperHint.textContent = "Tip: use your downloads and stl_files folders. You can click Browse to pick folders.";
+    elements.pathHelperHint.textContent = "Tip: use your downloads and models folders. You can click Browse to pick folders.";
 }
 
 function applyRecommendedPaths(force = false) {
@@ -5207,6 +5209,60 @@ if (elements.autoBatchCheck) {
 if (elements.rescanDownloadedBtn) {
     elements.rescanDownloadedBtn.addEventListener("click", () => {
         markAlreadyDownloadedFromDisk({ silent: false });
+    });
+}
+
+// Explicit, user-confirmed migration of the flat archive layout to
+// models/<Creator>/<Model>/. Phase 1 shows a preview (nothing changes);
+// phase 2 runs the migration only after the user confirms the preview.
+if (elements.migrateArchiveLayoutBtn) {
+    elements.migrateArchiveLayoutBtn.addEventListener("click", async () => {
+        if (!mmfDesktopApi || !mmfDesktopApi.migrateArchiveLayout) {
+            setStatus("Archive-layout migration is available only in desktop mode.", "warn");
+            return;
+        }
+        elements.migrateArchiveLayoutBtn.disabled = true;
+        setStatus("Preparing the archive-layout migration preview…", "neutral");
+        try {
+            const preview = await mmfDesktopApi.migrateArchiveLayout({ mode: "preview" });
+            if (!preview.ok) {
+                setStatus(preview.message || "The migration preview failed.", "bad");
+                return;
+            }
+            if (preview.nothingToMigrate) {
+                setStatus("Nothing to migrate: no flat-archive models were found in this workspace.", "ok");
+                return;
+            }
+            const excerpt = (preview.output || "").split("\n").slice(0, 40).join("\n");
+            const confirmed = await showConfirmDialog(
+                "Migrate the archive layout?\n\n"
+                + "The flat stl_files/ tree is reorganized into models/<Creator>/<Model>/ with STL/ and Images/ subfolders. "
+                + "Existing archives are MOVED, never re-downloaded; conflicting files are kept, never overwritten.\n\n"
+                + "Preview (first 40 lines):\n\n"
+                + excerpt
+            );
+            if (!confirmed) {
+                setStatus("Archive-layout migration canceled; nothing was changed.", "warn");
+                return;
+            }
+            setStatus("Migrating the archive layout…", "neutral");
+            const apply = await mmfDesktopApi.migrateArchiveLayout({ mode: "apply" });
+            if (!apply.ok) {
+                setStatus(apply.message || "The migration failed; existing files were left in place.", "bad");
+                return;
+            }
+            if (apply.conflicts) {
+                setStatus("Migration finished with conflicts: some files could not be moved and remain in the flat tree. Details in the run log.", "warn");
+            } else {
+                setStatus("Migration finished: the archive now uses models/<Creator>/<Model>/. Re-check downloads to refresh recognition.", "ok");
+            }
+            refreshModelJsonList();
+            markAlreadyDownloadedFromDisk({ silent: true });
+        } catch (error) {
+            setStatus(`Migration failed: ${String(error?.message || error)}`, "bad");
+        } finally {
+            elements.migrateArchiveLayoutBtn.disabled = false;
+        }
     });
 }
 if (elements.autoBatchPause) {

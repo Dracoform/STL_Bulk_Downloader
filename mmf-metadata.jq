@@ -6,6 +6,7 @@
 def scrub:
     if type == "string" then
         if (test("^https://www\\.myminifactory\\.com/download/[0-9]+\\?downloadfile=[^&#[:space:]]+$")
+            or test("^https://www\\.myminifactory\\.com/download/[0-9]+\\?downloadfile=[^&#]+$")
             or (test("^https://[a-z0-9.-]+\\.myminifactory\\.com/[^[:space:]\"<>]*$")
                 and (test("[?&](?:sig(?:nature)?|exp|token|x-amz-signature|access_token)(?:=|%)"; "i") | not)))
            and (test("https?%3a%2f%2f|https?://.*https?://|%3f(?:sig(?:nature)?|x-amz-signature|access_token)%3d"; "i") | not) then .

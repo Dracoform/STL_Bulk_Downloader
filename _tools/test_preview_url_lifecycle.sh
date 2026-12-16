@@ -78,9 +78,9 @@ while IFS= read -r line; do
 done <<< "$decode_out"
 
 # ---------------------------------------------------------------------------
-# Ledger lifecycle: resolved image entries leave, other entries stay
-
-LEDGER="$ROOT/_missing_supplementary_assets.txt"
+# Ledger lifecycle: resolved image entries leave, other entries stay.
+# The per-model ledger lives at <models>/_metadata/<id>_missing_supplementary_assets.txt.
+LEDGER="$ROOT/776037_missing_supplementary_assets.txt"
 cat > "$LEDGER" <<'ENTRIES'
 2026-12-16T10:00:00Z kind=image host=unknown-host reason=destination-policy model=776037 asset=image_1
 2026-12-16T10:00:01Z kind=image host=dl4.myminifactory.com reason=transfer-failed model=776037 asset=image_2
@@ -95,15 +95,16 @@ source "$FUNCS2" || { echo "FAIL: source extracted Step 2 functions" >&2; exit 1
 declare -F prune_resolved_supplementary_assets >/dev/null || { echo "FAIL: prune_resolved_supplementary_assets not defined" >&2; exit 1; }
 declare -F asset_identity_state >/dev/null || { echo "FAIL: asset_identity_state not defined" >&2; exit 1; }
 
-prune_resolved_supplementary_assets "$ROOT"
+prune_resolved_supplementary_assets "$ROOT" "776037"
 remaining="$(cat "$LEDGER" 2>/dev/null || true)"
 check "ledger pruning keeps non-image entries" "1" "$(grep -c 'kind=zip' <<< "$remaining")"
 check "ledger pruning removes resolved image entries" "0" "$(grep -c 'kind=image' <<< "$remaining" || true)"
 
-# re-appending this run's failures works after pruning
+# re-appending this run's failures works after pruning (the ledger lands in
+# the _metadata/ subdirectory when MODELS_ROOT is unset in the harness)
 model_dir="$ROOT"
 record_missing_supplementary_asset "776037" "image" "https://dl4.myminifactory.com/object-images/x.jpg" "destination-policy" "image_1"
-check "ledger accepts fresh entries after pruning" "1" "$(grep -c 'kind=image' "$LEDGER")"
+check "ledger accepts fresh entries after pruning" "1" "$(grep -c 'kind=image' "$ROOT/_metadata/776037_missing_supplementary_assets.txt")"
 
 # ---------------------------------------------------------------------------
 # Stable asset identities: dedupe by route, never by filename or size
