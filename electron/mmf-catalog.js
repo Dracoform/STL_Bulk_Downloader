@@ -550,6 +550,46 @@ async function fetchAllStoreProducts(requestJson, username, cookie, sleep, pageD
     };
 }
 
+
+// Session-scoped catalog result cache. Loading a large catalog is expensive;
+// switching back to a previously loaded creator within the same
+// authenticated session must not re-fetch the whole library. Entries are
+// keyed by session generation, load mode and creator filter, so a session
+// change naturally misses; the cache holds only scrubbed, credential-free
+// result objects.
+function createCatalogCache({ maxEntries = 8 } = {}) {
+    const entries = new Map();
+    function key({ sessionRevision, catalogLoadMode, creatorIdFilter }) {
+        const mode = normalizeCatalogLoadMode(catalogLoadMode);
+        const creator = normalizeCreatorIdFilter(creatorIdFilter) || "own";
+        return `${sessionRevision}:${mode}:${creator}`;
+    }
+    return {
+        key,
+        get(cacheKey) {
+            if (!entries.has(cacheKey)) return null;
+            const value = entries.get(cacheKey);
+            // Refresh recency for simple LRU eviction.
+            entries.delete(cacheKey);
+            entries.set(cacheKey, value);
+            return value;
+        },
+        set(cacheKey, value) {
+            if (entries.has(cacheKey)) entries.delete(cacheKey);
+            entries.set(cacheKey, value);
+            while (entries.size > maxEntries) {
+                entries.delete(entries.keys().next().value);
+            }
+        },
+        clear() {
+            entries.clear();
+        },
+        get size() {
+            return entries.size;
+        }
+    };
+}
+
 async function resolveOwnCatalog({
     requestJson,
     sleep,
@@ -690,6 +730,7 @@ async function resolveOwnCatalog({
 
 module.exports = {
     resolveOwnCatalog,
+    createCatalogCache,
     extractMmfCustomerProfile,
     normalizeCatalogLoadMode,
     CATALOG_LOAD_MODES

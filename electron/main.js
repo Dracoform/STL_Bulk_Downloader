@@ -47,6 +47,9 @@ let sessionRevision = 0;
 let logoutInProgress = false;
 let sessionBlockReason = "";
 const sessionWork = createSessionWork();
+// Per-session catalog cache: switching creators within one authenticated
+// session reuses an already-loaded catalog instead of re-fetching it.
+const catalogCache = createCatalogCache();
 const requestJson = createMmfJsonTransport(https);
 const folderGrants = createFolderGrants();
 
@@ -1694,6 +1697,18 @@ async function resolveOwnModelIds(rawConfig, signal) {
         };
     }
 
+    // Already-loaded catalog for this session/mode/creator? Reuse it instead
+    // of re-fetching the library.
+    const catalogCacheKey = catalogCache.key({
+        sessionRevision: revision,
+        catalogLoadMode,
+        creatorIdFilter
+    });
+    const cachedCatalog = catalogCache.get(catalogCacheKey);
+    if (cachedCatalog) {
+        return { ...cachedCatalog, cached: true };
+    }
+
     try {
         const result = await resolveOwnCatalog({
             requestJson: (url, options) => requestJson(url, options, signal),
@@ -1725,7 +1740,11 @@ async function resolveOwnModelIds(rawConfig, signal) {
         }
 
         saveSettingsToDisk({ mmfAccountId: result.mmfId, mmfUsername: result.username });
-        return scrubMetadata(result, saved);
+        const scrubbed = scrubMetadata(result, saved);
+        if (scrubbed && scrubbed.ok) {
+            catalogCache.set(catalogCacheKey, scrubbed);
+        }
+        return scrubbed;
     } catch (error) {
         return {
             ok: false,
@@ -2431,6 +2450,11 @@ handleDesktopIpc("desktop:change-credential-storage", async (_event, action) => 
         invalidateSessionWork();
     }
     return { ...result, credentialStatus: currentCredentialStatus() };
+});
+
+handleDesktopIpc("desktop:clear-catalog-cache", async () => {
+    catalogCache.clear();
+    return { ok: true };
 });
 
 handleDesktopIpc("desktop:resolve-own-model-ids", async (_event, payload) => {

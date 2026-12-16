@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld("desktopApi", {
     importSession: (payload) => ipcRenderer.invoke("desktop:import-session", payload),
     changeCredentialStorage: (action) => ipcRenderer.invoke("desktop:change-credential-storage", action),
     resolveOwnModelIds: (payload) => ipcRenderer.invoke("desktop:resolve-own-model-ids", payload),
+    clearCatalogCache: () => ipcRenderer.invoke("desktop:clear-catalog-cache"),
     showConfirmDialog: (payload) => ipcRenderer.invoke("desktop:show-confirm-dialog", payload),
     showAlertDialog: (payload) => ipcRenderer.invoke("desktop:show-alert-dialog", payload),
     openMmfLogin: () => ipcRenderer.invoke("desktop:open-mmf-login"),

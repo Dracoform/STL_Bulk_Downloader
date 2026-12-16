@@ -4606,11 +4606,72 @@ if (elements.captureMmfSessionBtn) {
 }
 
 if (elements.clearCatalogBtn) {
-    elements.clearCatalogBtn.addEventListener("click", () => {
+    elements.clearCatalogBtn.addEventListener("click", async () => {
+        // A creator switch must stop an active or paused batch safely first;
+        // it must never touch the session, the workspace, the settings or
+        // the downloaded data.
+        if (isDownloadRootLocked()) {
+            const confirmed = await showConfirmDialog(
+                "A download is active or paused. Stop it safely and clear the creator selection?"
+            );
+            if (!confirmed) {
+                setStatus("Creator switch canceled; the current batch keeps running.", "warn");
+                return;
+            }
+            cancelAutoBatch();
+            await stopWorkflowStep();
+            const deadline = Date.now() + 30000;
+            while (isDownloadRootLocked() && Date.now() < deadline) {
+                await new Promise((resolve) => setTimeout(resolve, 250));
+            }
+            if (isDownloadRootLocked()) {
+                setStatus("The batch could not be stopped safely; the creator selection was not cleared.", "warn");
+                return;
+            }
+        }
+
+        const selection = window.MmfCreatorSelection;
+        const reset = selection
+            ? selection.buildCreatorSelectionReset({
+                activeRunId: Boolean(activeRunId),
+                pipelineRunning,
+                batchProgress: batchProgressState
+            })
+            : null;
+
+        // Creator selection and filter fields.
+        setCreatorIdFilter("");
+        modelSearchQuery = "";
+        if (elements.modelSearchInput) {
+            elements.modelSearchInput.value = "";
+        }
+        modelListUiPage = 1;
+
+        // Model list, selected IDs and batch-specific state.
         setModelIdEntriesFromText("");
-        setStatus("Model list cleared.", "neutral");
+        batchProgressState = createDefaultBatchProgressState();
+        sessionPipelineCompletedIds.clear();
+        activeBatchPlan = null;
+        resetPipelineProgressUi();
+
+        // Forget the cached catalog so the next load is deliberate; the
+        // authenticated session, workspace and settings are untouched.
+        if (mmfDesktopApi && mmfDesktopApi.clearCatalogCache) {
+            try {
+                await mmfDesktopApi.clearCatalogCache();
+            } catch (_error) { /* clearing the cache must never block the reset */ }
+        }
+
+        updateCreatorFilterVisibility();
+        updateBatchStatusUi();
+        renderModelIdList();
         refreshDashboard();
         scheduleSettingsSave();
+
+        setStatus(
+            "Creator selection cleared. Load another creator — the session, workspace, settings and downloaded files are preserved.",
+            "ok"
+        );
     });
 }
 
