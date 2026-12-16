@@ -2509,7 +2509,9 @@ handleDesktopIpc("desktop:change-credential-storage", async (_event, action) => 
     if (logoutInProgress || staleSession(revision) || (action === "migrate" && activeRun)) {
         return { ok: false, code: "stale-session", credentialStatus: currentCredentialStatus() };
     }
-    const result = choice.apply(response === 1);
+    // remember/migrateLegacy are async (async safeStorage availability probe);
+    // await them so the result and the refreshed status are complete.
+    const result = await choice.apply(response === 1);
     if (result.ok && action === "migrate") {
         sessionBlockReason = "";
         invalidateSessionWork();

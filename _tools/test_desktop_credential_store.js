@@ -44,7 +44,7 @@ function setup(t, overrides = {}) {
     return { dir, legacyFile, preferencesFile, protectedFile, make, createLegacy };
 }
 
-test("fresh installs start memory-only and ordinary preferences cannot persist secrets", (t) => {
+test("fresh installs start memory-only and ordinary preferences cannot persist secrets", async (t) => {
     const f = setup(t);
     const store = f.make();
     assert.equal(store.status().legacy, "none");
@@ -57,7 +57,7 @@ test("fresh installs start memory-only and ordinary preferences cannot persist s
     assert.equal(fs.existsSync(f.protectedFile), false);
 });
 
-test("detection and declined consent never reuse, rewrite or expose legacy credentials", (t) => {
+test("detection and declined consent never reuse, rewrite or expose legacy credentials", async (t) => {
     const f = setup(t);
     const before = f.createLegacy();
     const store = f.make();
@@ -65,17 +65,17 @@ test("detection and declined consent never reuse, rewrite or expose legacy crede
     assert.equal(store.status().hasPhpSession, false);
     assert.doesNotMatch(JSON.stringify(store.status()), /fixture-bearer|fixture-key/);
     assert.deepEqual(store.getSession(), empty);
-    assert.equal(store.migrateLegacy(false).code, "consent-required");
+    assert.equal((await store.migrateLegacy(false)).code, "consent-required");
     store.savePreferences({ ...store.getPreferences(), downloadRoot: "/changed" });
     assert.equal(fs.readFileSync(f.legacyFile, "utf8"), before);
     assert.equal(fs.existsSync(f.protectedFile), false);
 });
 
-test("confirmed migration verifies protected storage before removing legacy entries", (t) => {
+test("confirmed migration verifies protected storage before removing legacy entries", async (t) => {
     const f = setup(t);
     f.createLegacy();
     const store = f.make();
-    assert.deepEqual(store.migrateLegacy(true), { ok: true });
+    assert.deepEqual(await store.migrateLegacy(true), { ok: true });
     assert.equal(store.status().legacy, "none");
     assert.deepEqual(f.make().getSession(), fixture);
     assert.deepEqual(f.make().getPreferences(), { downloadRoot: "/fixture-library" });
@@ -87,7 +87,7 @@ test("confirmed migration verifies protected storage before removing legacy entr
     }
 });
 
-test("unavailable encryption and basic_text allow memory-only use without migrating", (t) => {
+test("unavailable encryption and basic_text allow memory-only use without migrating", async (t) => {
     for (const safeStorage of [{ isEncryptionAvailable: () => false }, {
         getSelectedStorageBackend: () => "basic_text",
         encryptString: () => assert.fail("basic_text encryption attempted")
@@ -95,30 +95,30 @@ test("unavailable encryption and basic_text allow memory-only use without migrat
         const f = setup(t, { safeStorage });
         const before = f.createLegacy();
         const store = f.make();
-        assert.equal(store.migrateLegacy(true).code, "protected-unavailable");
+        assert.equal((await store.migrateLegacy(true)).code, "protected-unavailable");
         store.setSession(fixture);
-        assert.equal(store.remember(true).code, "protected-unavailable");
+        assert.equal((await store.remember(true)).code, "protected-unavailable");
         assert.deepEqual(store.getSession(), fixture);
         assert.equal(fs.readFileSync(f.legacyFile, "utf8"), before);
         assert.equal(fs.existsSync(f.protectedFile), false);
     }
 });
 
-test("failed encryption verification and failed protected write leave legacy bytes untouched", (t) => {
+test("failed encryption verification and failed protected write leave legacy bytes untouched", async (t) => {
     const weak = setup(t, { safeStorage: { decryptString: () => "fixture-corruption" } });
     const weakBefore = weak.createLegacy();
-    assert.equal(weak.make().migrateLegacy(true).code, "migration-incomplete");
+    assert.equal((await weak.make().migrateLegacy(true)).code, "migration-incomplete");
     assert.equal(fs.readFileSync(weak.legacyFile, "utf8"), weakBefore);
     assert.equal(fs.existsSync(weak.protectedFile), false);
     const f = setup(t);
     const before = f.createLegacy();
     const denied = f.make(() => { throw new Error("fixture write failure"); });
-    assert.equal(denied.migrateLegacy(true).code, "migration-incomplete");
+    assert.equal((await denied.migrateLegacy(true)).code, "migration-incomplete");
     assert.equal(fs.readFileSync(f.legacyFile, "utf8"), before);
     assert.equal(fs.existsSync(f.protectedFile), false);
 });
 
-test("interruption after protected publication preserves the legacy record and permits retry", (t) => {
+test("interruption after protected publication preserves the legacy record and permits retry", async (t) => {
     const f = setup(t);
     const before = f.createLegacy();
     const interrupted = f.make((file, record) => {
@@ -127,23 +127,23 @@ test("interruption after protected publication preserves the legacy record and p
         }
         writePrivateRecord(file, record);
     });
-    assert.equal(interrupted.migrateLegacy(true).code, "migration-incomplete");
+    assert.equal((await interrupted.migrateLegacy(true)).code, "migration-incomplete");
     assert.equal(fs.readFileSync(f.legacyFile, "utf8"), before);
     assert.doesNotMatch(fs.readFileSync(f.protectedFile, "utf8"), /fixture-bearer/);
     const retry = f.make();
-    assert.deepEqual(retry.migrateLegacy(true), { ok: true });
+    assert.deepEqual(await retry.migrateLegacy(true), { ok: true });
     assert.equal(retry.status().legacy, "none");
     assert.deepEqual(retry.getSession(), fixture);
 });
 
-test("locked ciphertext survives preference writes and explicit removal affects only legacy entries", (t) => {
+test("locked ciphertext survives preference writes and explicit removal affects only legacy entries", async (t) => {
     let locked = false;
     const f = setup(t, { safeStorage: { isEncryptionAvailable: () => !locked } });
     f.createLegacy();
     const store = f.make();
     store.setSession(fixture);
-    assert.equal(store.remember(false).code, "consent-required");
-    assert.deepEqual(store.remember(true), { ok: true });
+    assert.equal((await store.remember(false)).code, "consent-required");
+    assert.deepEqual(await store.remember(true), { ok: true });
     const before = fs.readFileSync(f.protectedFile, "utf8");
     locked = true;
     const restarted = f.make();
@@ -155,7 +155,7 @@ test("locked ciphertext survives preference writes and explicit removal affects 
     assert.equal(restarted.status().legacy, "none");
 });
 
-test("an account replacement swaps the full in-memory credential set and isolates catalog preferences", (t) => {
+test("an account replacement swaps the full in-memory credential set and isolates catalog preferences", async (t) => {
     const f = setup(t);
     const store = f.make();
     store.setSession(fixture);
@@ -177,7 +177,7 @@ test("an account replacement swaps the full in-memory credential set and isolate
     assert.equal(isolated.catalogScope, undefined);
 });
 
-test("macOS memory-only status leaves Keychain unopened until an explicit remember action", (t) => {
+test("macOS memory-only status leaves Keychain unopened until an explicit remember action", async (t) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stl-macos-vault-fixture-"));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     let checks = 0;
@@ -197,12 +197,12 @@ test("macOS memory-only status leaves Keychain unopened until an explicit rememb
     store.setSession(fixture);
     assert.equal(store.status().hasPhpSession, true);
     assert.equal(checks, 0);
-    assert.equal(store.remember(true).code, "protected-unavailable");
+    assert.equal((await store.remember(true)).code, "protected-unavailable");
     assert.equal(store.status().protectionAvailable, false);
     assert.equal(checks, 1);
 });
 
-test("an explicitly session-only store leaves existing protected and legacy records untouched", (t) => {
+test("an explicitly session-only store leaves existing protected and legacy records untouched", async (t) => {
     const f = setup(t, {
         sessionOnly: true,
         safeStorage: {
@@ -218,10 +218,57 @@ test("an explicitly session-only store leaves existing protected and legacy reco
     assert.deepEqual(store.getPreferences(), {});
     store.setSession(fixture);
     assert.equal(store.status().hasPhpSession, true);
-    assert.equal(store.remember(true).code, "session-only");
-    assert.equal(store.migrateLegacy(true).code, "session-only");
+    assert.equal((await store.remember(true)).code, "session-only");
+    assert.equal((await store.migrateLegacy(true)).code, "session-only");
     assert.equal(store.clearSession().ok, true);
     assert.deepEqual(store.getSession(), empty);
     assert.equal(fs.readFileSync(f.protectedFile, "utf8"), "fixture protected record");
     assert.equal(fs.readFileSync(f.legacyFile, "utf8"), legacy);
+});
+
+test("the async availability API is preferred and the deprecated sync call is never made", async (t) => {
+    const f = setup(t, { safeStorage: {
+        isEncryptionAvailable() { throw new Error("deprecated sync availability check must not run when the async API exists"); },
+        isAsyncEncryptionAvailable: async () => true
+    } });
+    f.createLegacy();
+    const store = f.make();
+    assert.equal(store.status().canProtect, true);
+    assert.deepEqual(await store.migrateLegacy(true), { ok: true });
+    assert.equal(store.status().legacy, "none");
+    assert.deepEqual(f.make().getSession(), fixture);
+    assert.equal(store.status().protectionAvailable, true);
+});
+
+test("a rejecting or false async availability probe reports protected-unavailable and writes no plaintext", async (t) => {
+    for (const isAsyncEncryptionAvailable of [async () => false, async () => { throw new Error("fixture probe failure"); }]) {
+        const f = setup(t, { safeStorage: { isAsyncEncryptionAvailable } });
+        const before = f.createLegacy();
+        const store = f.make();
+        assert.equal((await store.migrateLegacy(true)).code, "protected-unavailable");
+        store.setSession(fixture);
+        assert.equal((await store.remember(true)).code, "protected-unavailable");
+        assert.deepEqual(store.getSession(), fixture, "the session stays in memory; it is never written in plaintext");
+        assert.equal(fs.readFileSync(f.legacyFile, "utf8"), before);
+        assert.equal(fs.existsSync(f.protectedFile), false);
+    }
+});
+
+test("remembered credentials persist and survive a store restart (async availability path)", async (t) => {
+    const f = setup(t, { safeStorage: { isAsyncEncryptionAvailable: async () => true } });
+    const store = f.make();
+    store.setSession(fixture);
+    assert.deepEqual(await store.remember(true), { ok: true });
+    assert.equal(fs.existsSync(f.protectedFile), true);
+    assert.doesNotMatch(fs.readFileSync(f.protectedFile, "utf8"), /fixture-bearer/);
+    assert.deepEqual(f.make().getSession(), fixture);
+    assert.deepEqual(await store.remember(true), { ok: true }, "re-remembering over a verified record stays ok");
+});
+
+test("an Electron without the async API keeps the legacy availability check working", async (t) => {
+    const f = setup(t); // stub has only isEncryptionAvailable
+    f.createLegacy();
+    const store = f.make();
+    assert.deepEqual(await store.migrateLegacy(true), { ok: true });
+    assert.deepEqual(f.make().getSession(), fixture);
 });

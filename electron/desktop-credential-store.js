@@ -134,14 +134,56 @@ function createDesktopCredentialStore({
         }
     }
 
-    function protectionAvailable() {
+    function selectedStorageBackend() {
+        return typeof safeStorage.getSelectedStorageBackend === "function"
+            ? safeStorage.getSelectedStorageBackend()
+            : "";
+    }
+
+    function backendProtected() {
+        return platform !== "linux" || PROTECTED_LINUX_BACKENDS.has(selectedStorageBackend());
+    }
+
+    // Electron deprecated the synchronous safeStorage.isEncryptionAvailable().
+    // The availability probe is therefore asynchronous wherever the flow can
+    // await it, and the deprecated synchronous call is only kept for bundled
+    // Electron versions that predate the async API (the shipped version has
+    // the async API, so the deprecated call never runs there).
+    async function refreshProtectionCheck() {
         try {
-            lastProtectionCheck = Boolean(safeStorage.isEncryptionAvailable() && (platform !== "linux"
-                || PROTECTED_LINUX_BACKENDS.has(safeStorage.getSelectedStorageBackend())));
+            if (typeof safeStorage.isAsyncEncryptionAvailable === "function") {
+                lastProtectionCheck = Boolean(await safeStorage.isAsyncEncryptionAvailable() && backendProtected());
+            } else if (typeof safeStorage.isEncryptionAvailable === "function") {
+                lastProtectionCheck = Boolean(safeStorage.isEncryptionAvailable() && backendProtected());
+            } else {
+                lastProtectionCheck = false;
+            }
         } catch (_error) {
+            // A failing probe is treated as "protection unavailable"; callers
+            // report protected-unavailable instead of writing plaintext.
             lastProtectionCheck = false;
         }
         return lastProtectionCheck;
+    }
+
+    // Synchronous availability gate for read paths (decrypting existing
+    // ciphertext, status reporting). When the async API exists it is
+    // authoritative once resolved; before that, the non-deprecated backend
+    // check decides. This never silently downgrades to plaintext storage:
+    // it only gates decryption attempts, whose failures are already handled
+    // as unavailable/locked by the callers.
+    function protectionAvailable() {
+        if (typeof safeStorage.isAsyncEncryptionAvailable === "function") {
+            return lastProtectionCheck !== false && backendProtected();
+        }
+        if (typeof safeStorage.isEncryptionAvailable !== "function") {
+            return false;
+        }
+        try {
+            return Boolean(safeStorage.isEncryptionAvailable() && backendProtected());
+        } catch (_error) {
+            return false;
+        }
     }
 
     function getPreferences() {
@@ -229,7 +271,9 @@ function createDesktopCredentialStore({
             remembered,
             // Querying Keychain may block on a system prompt. On macOS,
             // leave availability unchecked until an opted-in store is used.
-            canProtect: platform === "darwin" ? typeof safeStorage.isEncryptionAvailable === "function" : protectionAvailable(),
+            canProtect: platform === "darwin"
+                ? typeof safeStorage.isAsyncEncryptionAvailable === "function"
+                : protectionAvailable(),
             protectionAvailable: lastProtectionCheck ?? null,
             ...sessionFlags()
         };
@@ -279,7 +323,7 @@ function createDesktopCredentialStore({
         }
     }
 
-    function remember(confirmed) {
+    async function remember(confirmed) {
         if (sessionOnly) return { ok: false, code: "session-only" };
         if (confirmed !== true) {
             return { ok: false, code: "consent-required" };
@@ -288,7 +332,7 @@ function createDesktopCredentialStore({
         if (!Object.values(credentials).some(Boolean)) {
             return { ok: false, code: "session-missing" };
         }
-        if (!protectionAvailable()) {
+        if (!(await refreshProtectionCheck())) {
             return { ok: false, code: "protected-unavailable" };
         }
         try {
@@ -318,12 +362,12 @@ function createDesktopCredentialStore({
         }
     }
 
-    function migrateLegacy(confirmed) {
+    async function migrateLegacy(confirmed) {
         if (sessionOnly) return { ok: false, code: "session-only" };
         if (confirmed !== true) {
             return { ok: false, code: "consent-required" };
         }
-        if (!protectionAvailable()) {
+        if (!(await refreshProtectionCheck())) {
             return { ok: false, code: "protected-unavailable" };
         }
 

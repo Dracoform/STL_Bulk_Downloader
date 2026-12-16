@@ -24,14 +24,14 @@ const paths = {
     preferencesFile: path.join(fixture, "prefs.json"),
     protectedFile: path.join(fixture, "protected.json")
 };
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
     const store = createDesktopCredentialStore({ ...paths, safeStorage });
     if (phase === "seed") {
         assert.equal(store.status().hasPhpSession, false);
         store.setSession({ cookie });
         assert.equal(fs.existsSync(paths.protectedFile), false);
         assert.equal(store.status().canProtect, true, "Native protected storage is unavailable.");
-        const remembered = store.remember(true);
+        const remembered = await store.remember(true);
         assert.equal(remembered.ok, true, remembered.code);
         assert.equal(fs.statSync(paths.protectedFile).mode & 0o777, 0o600);
         assert.doesNotMatch(fs.readFileSync(paths.protectedFile, "utf8"), /PHPSESSID|fixture-native/);

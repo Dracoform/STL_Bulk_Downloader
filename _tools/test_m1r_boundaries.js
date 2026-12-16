@@ -35,7 +35,7 @@ function reply(body, statusCode = 200) {
     return Object.assign(Readable.from(body), { statusCode, headers: {} });
 }
 
-test("a direct signed target keeps its exact bytes on worker stdin (cookie selection is the worker policy's job)", (t) => {
+test("a direct signed target keeps its exact bytes on worker stdin (cookie selection is the worker policy's job)", async (t) => {
     const dir = temporaryDirectory(t);
     const worker = path.join(dir, "record-input");
     const resultFile = path.join(dir, "receipt.json");
@@ -123,7 +123,7 @@ test("aborting an in-flight JSON request destroys the transport and waits for cl
     const url = "https://example.invalid/fixture";
     const pending = transport(url, options, controller.signal);
     let settled = false;
-    const rejected = assert.rejects(pending, { name: "AbortError" }).then(() => { settled = true; });
+    const rejected = assert.rejects(pending, { name: "AbortError" }).then(async () => { settled = true; });
     controller.abort();
     await new Promise(setImmediate);
     assert.equal(req.destroyed, true);
@@ -134,7 +134,7 @@ test("aborting an in-flight JSON request destroys the transport and waits for cl
     await rejected;
 });
 
-test("a malformed bearer challenge cannot use text inside a quoted realm as a verdict", () => {
+test("a malformed bearer challenge cannot use text inside a quoted realm as a verdict", async () => {
     const result = classifyAccountCheck({
         statusCode: 401,
         headers: { "www-authenticate": 'Bearer realm="example, error=\\"invalid_token\\", demo"' }
@@ -142,7 +142,7 @@ test("a malformed bearer challenge cannot use text inside a quoted realm as a ve
     assert.equal(result.reason, "authorization-required");
 });
 
-test("reopening after interruption following legacy cleanup sees one committed session", (t) => {
+test("reopening after interruption following legacy cleanup sees one committed session", async (t) => {
     const dir = temporaryDirectory(t);
     const records = new Map();
     const options = {
@@ -169,7 +169,7 @@ test("reopening after interruption following legacy cleanup sees one committed s
             if (file === options.legacyFile) throw Error("legacy rename already completed");
         }
     });
-    assert.equal(store.migrateLegacy(true).ok, true);
+    assert.equal((await store.migrateLegacy(true)).ok, true);
     assert.equal(JSON.parse(fs.readFileSync(options.protectedFile)).version, 2);
     const reopened = createDesktopCredentialStore(options);
     assert.equal(reopened.getSession().cookie, cookie);
@@ -182,7 +182,7 @@ test("POSIX workflow stop confirms the child group exited", { skip: process.plat
         stdio: ["ignore", "pipe", "ignore"]
     });
     const closed = once(child, "close");
-    t.after(() => {
+    t.after(async () => {
         if (child.exitCode === null && child.signalCode === null) {
             try { process.kill(-child.pid, "SIGKILL"); } catch (error) {
                 if (error.code !== "ESRCH") throw error;
