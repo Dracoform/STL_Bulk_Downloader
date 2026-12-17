@@ -287,7 +287,9 @@ test("interrupted update: SIGTERM mid-transfer keeps the archive intact; the re-
 
     // Run Step-2 asynchronously and interrupt it while the replacement
     // transfer is in flight (the worker writes the .part file, then sleeps).
-    const child = spawn(BASH, [STEP2], {
+    // Args must be POSIX-mapped for Git Bash exactly like the sync runs;
+    // an unmapped Windows path makes the script resolve SCRIPT_DIR wrong.
+    const child = spawn(BASH, [toBashPath(STEP2)], {
         cwd: fixture.workspace,
         env: {
             ...process.env, PATH: TEST_PATH, ...BASE_ENV,
