@@ -299,6 +299,8 @@ test("interrupted update: SIGTERM mid-transfer keeps the archive intact; the re-
         },
         stdio: ["pipe", "pipe", "pipe"]
     });
+    let run1err = "";
+    child.stderr.on("data", (c) => { run1err += c; });
     child.stdin.write("PHPSESSID=fixture-php; cf_clearance=fixture-edge\n");
     let stdout = "";
     child.stdout.on("data", (c) => { stdout += c; });
