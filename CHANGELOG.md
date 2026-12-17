@@ -1,5 +1,29 @@
 # Changelog
 
+## [2.1.0-alpha.33] — 2026-12-17
+
+> **Prerelease.** Windows development build for manual testing; the
+> allowlist fix is verified against the real Electron environment builder but
+> awaits one live GUI confirmation.
+
+### Fixed
+
+- **Update-check settings never reached the pipeline** (alpha.32 live
+  regression): the step-environment allowlists stripped
+  `MMF_METADATA_REFRESH` (Step 1) and `MMF_CHECK_UPDATES` (Step 2). Both now
+  pass. The audit also restored two more silently stripped Step-2 variables:
+  `MMF_MIN_FREE_SPACE_GB` (GUI disk reserve) and `MMF_ARCHIVE_MODE`.
+- **New summary counter** for models not checked because their fresh
+  metadata was unavailable (refresh failure).
+- **Unconditional startup diagnostics** in both scripts report whether
+  update checking is enabled or disabled.
+
+### Added
+
+- Regression tests for the real `buildWorkflowEnvironment` allowlists, and
+  the pipeline integration suites now build their environment through the
+  real builder; new Step-1 refresh integration suite.
+
 ## [2.1.0-alpha.32] — 2026-12-17
 
 > **Prerelease.** Windows development build for manual testing; the update
