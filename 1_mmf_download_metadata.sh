@@ -32,6 +32,12 @@ emit_progress_event() {
 
 METADATA_DELAY_SEC="${MMF_METADATA_DELAY_SEC:-6}"
 METADATA_MIN_FREE_MB="${MMF_METADATA_MIN_FREE_MB:-512}"
+# Update check: when enabled (GUI "Check existing models for updates"),
+# existing valid metadata is refreshed into _metadata/model_<id>.fresh.json
+# side files WITHOUT clobbering the archived copy. Step 2 compares archived
+# vs. fresh metadata and downloads only what changed. When off, no metadata
+# is refreshed unnecessarily and the resume-safe skip stays untouched.
+METADATA_REFRESH="${MMF_METADATA_REFRESH:-0}"
 
 # Locate the trusted sibling with shell operations until stdin is detached.
 set +x
@@ -351,6 +357,51 @@ download_metadata_once() {
     read -r DOWNLOAD_HTTP_CODE DOWNLOAD_CF_MITIGATED <<< "$MMF_HTTP_RESULT"
 }
 
+# Refresh one archived model's metadata into a .fresh side file for the
+# update check. The archived copy is never touched: on any failure the side
+# file is removed and the model is simply not update-checked this run. A
+# failed refresh is NOT a failed update — nothing changed locally.
+refresh_metadata_for_update() {
+    local id="$1"
+    local fresh_file="model_${id}.fresh.json"
+    local fresh_tmp="${fresh_file}.part"
+    local curl_exit http_code attempts=0
+
+    rm -f "$fresh_file" "$fresh_tmp"
+    download_metadata_once "$id" "$fresh_file"
+    curl_exit="$DOWNLOAD_CURL_EXIT"
+    http_code="$DOWNLOAD_HTTP_CODE"
+    while [[ "$curl_exit" -eq 0 ]] && [[ "$attempts" -lt 3 ]] \
+            && { is_cloudflare_challenge_failure "$http_code" "$fresh_tmp" "$DOWNLOAD_CF_MITIGATED" \
+                 || is_app_throttle_failure "$http_code" "$fresh_tmp" "$DOWNLOAD_CF_MITIGATED"; }; do
+        attempts=$((attempts + 1))
+        rm -f "$fresh_tmp"
+        if is_cloudflare_challenge_failure "$http_code" "$fresh_tmp" "$DOWNLOAD_CF_MITIGATED"; then
+            wait_out_cloudflare_cooldown "refreshing metadata for model $id"
+        else
+            wait_out_app_throttle "refreshing metadata for model $id"
+        fi
+        download_metadata_once "$id" "$fresh_file"
+        curl_exit="$DOWNLOAD_CURL_EXIT"
+        http_code="$DOWNLOAD_HTTP_CODE"
+    done
+
+    if [[ "$curl_exit" -eq 23 ]]; then
+        rm -f "$fresh_tmp" "$fresh_file"
+        abort_no_space "refreshing metadata for model $id"
+    fi
+    if [[ "$curl_exit" -eq 0 ]] && [[ "$http_code" == "200" ]] \
+            && is_valid_metadata_json "$fresh_tmp" "$id" \
+            && sanitize_metadata_file "$fresh_tmp" "$fresh_file"; then
+        rm -f "$fresh_tmp"
+        METADATA_REFRESHED=$((METADATA_REFRESHED + 1))
+    else
+        rm -f "$fresh_tmp" "$fresh_file"
+        METADATA_REFRESH_FAILED=$((METADATA_REFRESH_FAILED + 1))
+        echo -e "${YELLOW}[UPDCHK] Could not refresh metadata for model $id (HTTP ${http_code:-unknown}, curl exit ${curl_exit:-?}); keeping the archived copy — this model is not update-checked this run.${NC}"
+    fi
+}
+
 cleanup_orphan_metadata_parts() {
     shopt -s nullglob
     local part_files=(model_*.json.part)
@@ -389,6 +440,20 @@ mkdir -p "$DOWNLOAD_ROOT/_metadata"
 cd "$DOWNLOAD_ROOT/_metadata" || exit
 cleanup_orphan_metadata_parts
 
+# Update check: the model ids that already have a DOWNLOADED archive (a model
+# directory holding its own model_<id>.json copy). Only those need a fresh
+# metadata side file — models without any archived assets follow the normal
+# first-download path.
+if [[ "$METADATA_REFRESH" == "1" ]]; then
+    REFRESH_CANDIDATES_FILE="$(mktemp "${TMPDIR:-/tmp}/mmf-refresh-candidates.XXXXXX")"
+    find "$DOWNLOAD_ROOT" -type f -name 'model_*.json' ! -path '*/_metadata/*' ! -name '*.part' ! -name '*.fresh.json' 2>/dev/null \
+        | sed -n 's/.*model_\([0-9][0-9]*\)\.json$/\1/p' | sort -u > "$REFRESH_CANDIDATES_FILE"
+    REFRESHED_CANDIDATES=$(wc -l < "$REFRESH_CANDIDATES_FILE" | tr -d ' ')
+    echo -e "${BLUE}Update check enabled: refreshing metadata for ${REFRESHED_CANDIDATES} archived model(s) into .fresh side files (rate limited like normal metadata).${NC}"
+else
+    REFRESH_CANDIDATES_FILE=""
+fi
+
 # Fix Windows line endings if present (common issue)
 if grep -q $'\r' "$MODEL_IDS_FILE"; then
     echo -e "${BLUE}Fixing Windows line endings in model_ids.txt...${NC}"
@@ -409,6 +474,8 @@ METADATA_REPAIRED=0
 METADATA_REPAIRED_ATTEMPTS=0
 METADATA_REPAIR_FAILED=0
 METADATA_REPAIR_PENDING=0
+METADATA_REFRESHED=0
+METADATA_REFRESH_FAILED=0
 
 echo -e "${BLUE}Starting download of $total model metadata files...${NC}"
 emit_progress_event "{\"step\":\"metadata\",\"event\":\"start\",\"total\":$total}"
@@ -462,6 +529,9 @@ while read -r id; do
             if ! sanitize_metadata_file "$final_file" "$final_file"; then
                 echo "[MMF] Download incomplete: existing metadata could not be sanitized." >&2
                 exit 90
+            fi
+            if [[ "$METADATA_REFRESH" == "1" ]] && [[ -n "$REFRESH_CANDIDATES_FILE" ]] && grep -qxF "$id" "$REFRESH_CANDIDATES_FILE" 2>/dev/null; then
+                refresh_metadata_for_update "$id"
             fi
             emit_progress_event "{\"step\":\"metadata\",\"event\":\"item\",\"status\":\"skipped\",\"modelId\":\"$id\",\"current\":$current,\"total\":$total}"
             echo -e "${GREEN}[$current/$total] Skipping model $id (metadata already exists — resume safe)${NC}"
@@ -565,6 +635,12 @@ echo "Metadata refresh attempts (damaged Creator-ZIP routes): $METADATA_REPAIRED
 echo "Metadata repairs completed (replacement validated): $METADATA_REPAIRED"
 if [[ "$METADATA_REPAIR_FAILED" -gt 0 ]]; then
 echo "Metadata repairs that did NOT yield usable routes: $METADATA_REPAIR_FAILED (see [META] lines above)"
+fi
+if [[ "$METADATA_REFRESH" == "1" ]]; then
+echo "Update check: fresh metadata side files written: $METADATA_REFRESHED"
+if [[ "$METADATA_REFRESH_FAILED" -gt 0 ]]; then
+echo "Update check: models NOT refreshed (archived copy kept, not update-checked this run): $METADATA_REFRESH_FAILED"
+fi
 fi
 echo ""
 echo -e "${BLUE}Next step: Use the STL downloader script to get actual 3D files${NC}"

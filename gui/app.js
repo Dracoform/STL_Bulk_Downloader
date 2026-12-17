@@ -51,6 +51,7 @@ const elements = {
     minFreeDiskSpaceValue: document.getElementById("minFreeDiskSpaceValue"),
     workspaceFreeSpace: document.getElementById("workspaceFreeSpace"),
     archiveModeCheck: document.getElementById("archiveModeCheck"),
+    checkModelUpdatesCheck: document.getElementById("checkModelUpdatesCheck"),
     diskSpaceModal: document.getElementById("diskSpaceModal"),
     diskModalTitle: document.getElementById("diskModalTitle"),
     diskModalMessage: document.getElementById("diskModalMessage"),
@@ -2568,6 +2569,7 @@ function getSettingsSnapshot() {
         testModeCheck: elements.testModeCheck.checked,
         minFreeDiskSpaceGb: Number(elements.minFreeDiskSpace.value),
         archiveMode: elements.archiveModeCheck.checked,
+        checkModelUpdates: elements.checkModelUpdatesCheck.checked,
         autoBatchEnabled: elements.autoBatchCheck ? elements.autoBatchCheck.checked : false,
         autoBatchPauseMinutes: elements.autoBatchPause
             ? Math.max(0, parseInt(elements.autoBatchPause.value, 10) || 0)
@@ -2629,6 +2631,9 @@ function applySettingsToForm(settings) {
         ? Math.max(5, Math.min(100, Math.round(Number(settings.minFreeDiskSpaceGb) / 5) * 5))
         : 10);
     elements.archiveModeCheck.checked = settings.archiveMode === true;
+    elements.checkModelUpdatesCheck.checked = typeof settings.checkModelUpdates === "boolean"
+        ? settings.checkModelUpdates
+        : elements.checkModelUpdatesCheck.checked;
     elements.minFreeDiskSpaceValue.textContent = `${elements.minFreeDiskSpace.value} GB`;
     elements.minFreeDiskSpace.addEventListener("input", () => {
         elements.minFreeDiskSpaceValue.textContent = `${elements.minFreeDiskSpace.value} GB`;

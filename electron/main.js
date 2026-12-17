@@ -225,6 +225,12 @@ const DEFAULT_SETTINGS = {
     testModeCheck: true,
     minFreeDiskSpaceGb: 10,
     archiveMode: false,
+    // Incremental update check: when on, Step 1 refreshes metadata into
+    // .fresh side files and Step 2 compares archived assets against fresh
+    // metadata instead of skipping archived models outright; when off, the
+    // current skip/resume behaviour is kept and no metadata is refreshed
+    // unnecessarily.
+    checkModelUpdates: true,
     autoBatchEnabled: false,
     autoBatchPauseMinutes: 20,
     autoBatchSubfolders: true,
@@ -307,6 +313,7 @@ function sanitizeSettings(raw) {
             ? Math.max(5, Math.min(100, Math.round(Number(source.minFreeDiskSpaceGb) / 5) * 5))
             : DEFAULT_SETTINGS.minFreeDiskSpaceGb,
         archiveMode: typeof source.archiveMode === "boolean" ? source.archiveMode : DEFAULT_SETTINGS.archiveMode,
+        checkModelUpdates: typeof source.checkModelUpdates === "boolean" ? source.checkModelUpdates : DEFAULT_SETTINGS.checkModelUpdates,
         // This function rebuilds the object from a fixed key list, so anything
         // missing here is dropped on save no matter what the renderer sent.
         autoBatchEnabled: typeof source.autoBatchEnabled === "boolean"
@@ -601,7 +608,12 @@ function getRateLimitEnv() {
         MMF_MIN_FREE_SPACE_GB: String(settings.minFreeDiskSpaceGb),
         // Archive Mode: the pipeline pauses on low disk and the application
         // asks the user to resume; otherwise it stops for the session.
-        MMF_ARCHIVE_MODE: settings.archiveMode ? "1" : "0"
+        MMF_ARCHIVE_MODE: settings.archiveMode ? "1" : "0",
+        // Incremental update check: refresh mode makes Step 1 write
+        // _metadata/model_<id>.fresh.json side files without clobbering the
+        // archived metadata; Step 2 compares, updates and only then commits.
+        MMF_CHECK_UPDATES: settings.checkModelUpdates ? "1" : "0",
+        MMF_METADATA_REFRESH: settings.checkModelUpdates ? "1" : "0"
     };
 }
 
