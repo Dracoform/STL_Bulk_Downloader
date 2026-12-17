@@ -15,6 +15,12 @@ const step2 = path.join(repository, "mmf_download_stl_files_enhanced.sh");
 const migrate = path.join(repository, "mmf-migrate-layout.sh");
 const layoutModule = require("../electron/archive-layout");
 
+// Windows runners expose the workflow's Git Bash as "bash" on PATH; POSIX has /bin/bash.
+const BASH = process.platform === "win32" ? "bash" : "/bin/bash";
+const TEST_PATH = process.platform === "win32"
+    ? process.env.PATH
+    : "/home/hermy/.local/bin:/usr/bin:/bin";
+
 // Native-tool availability must mirror what the pipeline actually resolves:
 // `which` for POSIX, and on Windows the vendored tools/ binaries (the same
 // mmf-archive-tools resolver the app uses) plus jq from PATH. A plain
@@ -33,11 +39,6 @@ const vendoredTool = (name) => {
     return candidates.some((candidate) => fs.existsSync(candidate));
 };
 const nativeReady = ["jq", "zip", "unzip"].every((name) => nativeTool(name) || vendoredTool(name));
-// Windows runners expose the workflow's Git Bash as "bash" on PATH; POSIX has /bin/bash.
-const BASH = process.platform === "win32" ? "bash" : "/bin/bash";
-const TEST_PATH = process.platform === "win32"
-    ? process.env.PATH
-    : "/home/hermy/.local/bin:/usr/bin:/bin";
 
 function scratch(t, label) {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `stl-layout-${label}-`)));
