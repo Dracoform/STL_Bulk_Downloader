@@ -1,5 +1,30 @@
 # Changelog
 
+## [2.1.0-alpha.32] — 2026-12-17
+
+> **Prerelease.** Windows development build for manual testing; the update
+> check is covered by 20 new regression tests but awaits one live GUI
+> confirmation.
+
+### Added
+
+- **"Check existing models for updates"** (checkbox, on by default): Step 1
+  refreshes archived models' metadata into `.fresh` side files; Step 2
+  compares archived vs. fresh assets (id / filename / created_at / declared
+  size) and downloads only what changed. Removed assets are preserved,
+  unchanged assets transfer nothing, and every replaced archive version is
+  snapshotted to `<model>/_versions/` before entry updates are committed.
+  Metadata commits only after the archive changes succeeded; failed updates
+  leave the previous archive intact. Known limitation: a payload replaced
+  without any metadata-indicator change is undetectable — documented, no
+  speculative re-download.
+
+### Fixed
+
+- **Interrupted-run data loss**: after an interrupted run, the next run used
+  to discard the staged copy (the only existing archive of that model) in
+  favour of a freshly stamped empty directory. Staged work is now adopted.
+
 ## [2.1.0-alpha.31] — 2026-12-17
 
 > **Prerelease.** Windows development build for manual testing; the renderer
