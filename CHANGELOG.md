@@ -1,6 +1,45 @@
 # Changelog
 
+## [2.1.0-alpha.30] — 2026-12-17
+
+> **Prerelease.** Windows development build for manual testing; the model
+> 93540 download fix is live-unverified pending one real download run.
+
+### Fixed
+
+- **Model 93540 (Free Detailed Skull) download failure.** Whole-model
+  transfers now follow legitimate redirects to per-file signed assets on
+  MyMiniFactory's own CDN family (`dlcc.myminifactory.com` et al.) under the
+  existing cookie-free asset-host security model; a non-standard-port gap in
+  the asset-host allowlist was closed for all asset classes. Successful
+  transfers are no longer rejected by local STL structural validation: the
+  structural check rejects only empty files and HTML/login/error responses
+  and treats all STL anomalies as advisories (archival preservation, payload
+  kept byte-for-byte). Local validation failures use a distinct exit code
+  (24) with sanitized diagnostics separating them from network failures.
+- **Stale output-structure banner** in the Step-2 summary now reflects the
+  workspace-as-archive-root layout.
+
+### Added
+
+- `docs/INVESTIGATION_102539_SIZE_PAIRS.md`: confirmed analysis of the
+  model 102539 reciprocal size pairs — the pipeline's filename/route/payload
+  association is intact; the discrepancies are a likely upstream MMF
+  metadata inconsistency; declared sizes remain advisory.
+- `_tools/test_asset_association.js`: shuffled-metadata regression test with
+  pairwise-swapped declared sizes and distinct payloads, asserting the
+  filename→payload binding in the generated archive.
+
+## [2.1.0-alpha.29] — 2026-12-17
+
+> **Prerelease.** Workspace-root archive layout with creator resolution from
+> real MMF metadata shapes and the authenticated catalog index, the alpha.28
+> structure repair migration, and the "Load Models" button loading-state fix
+> (`gui/load-button-state.js`, generation guards, `_tools/test_load_button_state.js`).
+> See `docs/RELEASE_NOTES_2.1.0-alpha.29.md`.
+
 ## [2.1.0-alpha.28] — 2026-12-16
+
 
 > **Prerelease.** Windows development build for manual testing; live
 > authentication and download flows have not yet been re-verified. The
