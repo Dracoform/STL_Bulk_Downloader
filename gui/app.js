@@ -432,14 +432,22 @@ function reconcileSelectedCreator() {
 
 // The load button's label reflects the actual catalog scope: a selected
 // creator loads that creator's models; no selection loads the whole library.
+let loadButtonControllerInstance = null;
+
+function getLoadButtonController() {
+    if (!loadButtonControllerInstance) {
+        const { LoadButtonController } = require("./load-button-state");
+        loadButtonControllerInstance = new LoadButtonController(
+            elements.autoLoadMyIdsBtn,
+            () => (selectedCreator ? String(selectedCreator.id) : null)
+        );
+    }
+
+    return loadButtonControllerInstance;
+}
+
 function updateLoadButtonLabel() {
-    if (!elements.autoLoadMyIdsBtn) {
-        return;
-    }
-    if (elements.autoLoadMyIdsBtn.disabled || elements.autoLoadMyIdsBtn.textContent === "Loading...") {
-        return; // an active run keeps its progress label
-    }
-    elements.autoLoadMyIdsBtn.textContent = selectedCreator ? "Load Creator Models" : "Load All Models";
+    getLoadButtonController().refreshLabel();
 }
 
 function creatorIndexStatusLabel() {
@@ -3023,12 +3031,15 @@ async function autoLoadOwnModelIds(options = {}) {
     }
 
     const button = elements.autoLoadMyIdsBtn;
-    const previousLabel = button ? button.textContent : "";
+    const loadButtonController = getLoadButtonController();
 
-    if (button) {
-        button.disabled = true;
-        button.textContent = "Loading...";
-    }
+    // Request-generation guards live in the controller: only the most recent
+    // retrieval owns the button and shared controls; a stale response is
+    // never applied after a newer run or a creator switch.
+    const requestToken = loadButtonController.begin();
+    const creatorIdAtStart = selectedCreator ? String(selectedCreator.id) : null;
+    const ownsUi = () => loadButtonController.ownsUi(requestToken);
+    const resultsUsable = () => loadButtonController.resultsUsable(requestToken, creatorIdAtStart);
 
     setStatus(
         `Loading ${getCatalogLoadModeLabel(catalogLoadMode)}…`,
@@ -3051,6 +3062,10 @@ async function autoLoadOwnModelIds(options = {}) {
             catalogLoadMode,
             creatorIdFilter
         });
+
+        if (!resultsUsable()) {
+            return; // stale response: a newer run or creator switch owns the UI now
+        }
 
         if (response?.credentialStatus && response.credentialStatus.revision >= (managedSession.revision ?? 0)) {
             applyCredentialStatus(response.credentialStatus);
@@ -3102,17 +3117,21 @@ async function autoLoadOwnModelIds(options = {}) {
             "ok"
         );
     } catch (err) {
-        setStatus(`Auto-load failed: ${String(err?.message || err)}`, "bad");
+        if (ownsUi()) {
+            setStatus(`Auto-load failed: ${String(err?.message || err)}`, "bad");
+        }
     } finally {
         if (typeof unsubscribeCatalogProgress === "function") {
             unsubscribeCatalogProgress();
         }
 
-        unlockModelSearchControls();
-
-        if (button) {
-            button.disabled = false;
-            updateLoadButtonLabel();
+        // Cleanup runs whenever no newer retrieval has started (a creator
+        // switch alone does not start one): the button must never remain in
+        // "Loading..." state, and the restored label reflects the CURRENT
+        // selection. If a newer retrieval is active, it owns the controls.
+        if (ownsUi()) {
+            unlockModelSearchControls();
+            loadButtonController.finish(requestToken);
         }
     }
 }

@@ -25,7 +25,13 @@ test("settings restore uses the persisted record and shows the name without the 
 });
 
 test("the load button label reflects the catalog scope", () => {
-    assert.match(appSource, /selectedCreator \? "Load Creator Models" : "Load All Models"/);
+    // The scope label logic lives in the shared controller module and is
+    // exercised exhaustively by _tools/test_load_button_state.js; app.js
+    // must delegate to it.
+    const controllerSource = fs.readFileSync(path.join(repository, "gui", "load-button-state.js"), "utf8");
+    assert.match(controllerSource, /getSelectedCreatorId\(\) \? LABEL_CREATOR : LABEL_ALL/);
+    assert.match(appSource, /getLoadButtonController\(\)\.refreshLabel\(\)/,
+        "app.js must route label updates through the controller");
     // The old always-same literal label is gone (it may appear only in the
     // finally-block fallback, which is replaced by the dynamic label).
     assert.doesNotMatch(appSource, /button\.textContent = previousLabel \|\| "Load my models"/);
