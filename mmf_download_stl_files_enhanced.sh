@@ -1213,6 +1213,17 @@ download_file_with_guards() {
         return 90
     fi
 
+    if [[ "$DOWNLOAD_LAST_CURL_EXIT" -eq 24 ]]; then
+        # The HTTP transfer completed; local STL structure validation
+        # rejected the payload (worker already removed the .part file).
+        # A deterministic local-validation outcome, not a session problem:
+        # isolated per-item failure with its own diagnostic.
+        rm -f "$tmp_path" "${tmp_path}.part"
+        DOWNLOAD_LAST_TMP_FILE=""
+        DOWNLOAD_LAST_FAILURE_REASON="stl-structure"
+        return 24
+    fi
+
     if [[ "$DOWNLOAD_LAST_CURL_EXIT" -ne 0 ]]; then
         if [[ "$DOWNLOAD_LAST_CURL_EXIT" -eq 23 ]]; then
             log_disk_context "$(dirname "$output_path")" "curl exit 23 (often disk full) while ${context_label}" ""
@@ -4045,6 +4056,14 @@ for json_file in "${model_json_files[@]}"; do
                     model_blocked_by_policy=1
                     emit_asset_progress_unit "$model_id" "model" "blocked"
                     echo -e "  ${YELLOW}[CREDENTIALS] The session cookies did not reach the transfer worker for model $model_id (route approved, cookies missing or malformed); marking the model incomplete and continuing. Re-capture the session in the app and retry.${NC}"
+                    break
+                fi
+
+                if [[ "$DOWNLOAD_LAST_FAILURE_REASON" == "stl-structure" ]]; then
+                    rm -f "$output_file" "${output_file}.part" "$DOWNLOAD_LAST_TMP_FILE"
+                    consecutive_failures=0
+                    emit_asset_progress_unit "$model_id" "file" "failed"
+                    echo -e "  ${RED}[FAIL] Downloaded payload for $(basename "$output_file") was rejected by local STL structure validation (the HTTP transfer itself completed successfully; see the [MMF] structure diagnostics above).${NC}"
                     break
                 fi
 

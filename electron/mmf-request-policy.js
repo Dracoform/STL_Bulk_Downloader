@@ -207,6 +207,10 @@ function blockedDestination(rawUrl) {
 function isMmfAssetHost(url) {
     return url.protocol === "https:"
         && !url.username && !url.password
+        // Non-standard ports are not part of the CDN family; the exact-host
+        // checks elsewhere compare origins, so a :8443 asset URL must not
+        // slip through host-suffix matching alone.
+        && (url.port === "" || url.port === "443")
         && url.hostname !== "www.myminifactory.com"
         && (url.hostname === "myminifactory.com" || url.hostname.endsWith(".myminifactory.com"));
 }
@@ -249,7 +253,15 @@ function classifyDownload(purpose, rawUrl) {
         && url.pathname.includes("/generated-zips/") && url.searchParams.get("exp") && url.searchParams.get("sig")) {
         return { ...result, label: "signed-archive" };
     }
-    if (["file", "test"].includes(purpose) && isMmfAssetHost(url)) {
+    if (["file", "test", "whole-model"].includes(purpose) && isMmfAssetHost(url)) {
+        // whole-model inclusion (live-observed on model 93540): the account
+        // download route 302s to a per-file signed asset on the MMF CDN
+        // family (e.g. dlcc.myminifactory.com) instead of the generated-zips
+        // path for single-file models. The security model is identical to
+        // the per-file case this policy already approves: exact HTTPS
+        // authority under MMF's own domain, no credentials ever attached,
+        // signed query preserved verbatim, private addresses still rejected
+        // by the transport lookup.
         return { ...result, label: "mmf-asset-cdn" };
     }
     throw blockedDestination(url);

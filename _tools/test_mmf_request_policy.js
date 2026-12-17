@@ -159,6 +159,21 @@ test("first-party redirects for account purposes stay within the cookie scope", 
     // Metadata keeps its strict endpoint shape.
     assert.throws(() => classifyDownload("metadata", "https://www.myminifactory.com/3d-model/42/slug"), (error) => error.code === "MMF_DESTINATION_BLOCKED");
 
+    // Live-observed on model 93540: the whole-model account route redirects
+    // to a per-file signed asset on the MMF CDN family instead of a
+    // generated-zips path. Same trust decision the per-file purpose already
+    // makes: MMF-hosted HTTPS, cookie-free, signed query preserved.
+    const wholeToCdnAsset = classifyDownload("whole-model", "https://dlcc.myminifactory.com/assets/93540/skull-armians.stl?exp=1700000000&sig=abcdef");
+    assert.equal(wholeToCdnAsset.label, "mmf-asset-cdn");
+    assert.equal(wholeToCdnAsset.cookie, false, "cookies must never be attached to CDN routes");
+    const wholeToDl4 = classifyDownload("whole-model", "https://dl4.myminifactory.com/assets/93540/skull-armians.stl");
+    assert.equal(wholeToDl4.label, "mmf-asset-cdn");
+
+    // The CDN family approval does not extend to non-MMF hosts or insecure
+    // schemes for whole-model transfers.
+    assert.throws(() => classifyDownload("whole-model", "https://cdn.external.invalid/skull.stl"), (error) => error.code === "MMF_DESTINATION_BLOCKED");
+    assert.throws(() => classifyDownload("whole-model", "http://dlcc.myminifactory.com/skull.stl"), (error) => error.code === "MMF_DESTINATION_BLOCKED");
+
     // External, insecure and credentialed targets stay blocked.
     for (const bad of [
         "https://example.invalid/x",

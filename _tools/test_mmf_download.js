@@ -187,6 +187,52 @@ test("binary STL structure: valid binary, ASCII and truncated transfers are told
     assert.equal(validateStlStructure(write("thumb.jpg", Buffer.from("fake"))).reason, "not-stl");
 });
 
+test("binary STL with a solid-prefixed header or padded size is accepted with an advisory; undersized payloads stay rejected", async (t) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "mmf-fixture-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const write = (name, buffer) => {
+        const file = path.join(dir, name);
+        fs.writeFileSync(file, buffer);
+        return file;
+    };
+
+    // Live-observed on model 93540 (skull-armians.stl): a valid binary STL
+    // whose 80-byte header starts with "solid" (exporter quirk) and whose
+    // byte size exceeds 84 + 50 * triangleCount (padding). NUL bytes in the
+    // payload region prove binary data; ASCII text and HTML never contain
+    // NULs, so those rejections are preserved.
+    const padded = Buffer.alloc(84 + 50 * 3 + 16); // 16 trailing padding bytes
+    padded.writeUInt32LE(3, 80);
+    padded.write("solid colors", 0, "latin1");
+    const paddedResult = validateStlStructure(write("padded.stl", padded));
+    assert.equal(paddedResult.valid, true, JSON.stringify(paddedResult));
+    assert.equal(paddedResult.reason, "binary");
+    assert.equal(paddedResult.sizeAdvisory, true);
+    assert.equal(paddedResult.expected, 84 + 50 * 3);
+
+    // Oversized binary without the solid prefix is accepted the same way.
+    const oversized = Buffer.alloc(84 + 50 * 2 + 64);
+    oversized.writeUInt32LE(2, 80);
+    const oversizedResult = validateStlStructure(write("oversized.stl", oversized));
+    assert.equal(oversizedResult.valid, true, JSON.stringify(oversizedResult));
+    assert.equal(oversizedResult.reason, "binary");
+    assert.equal(oversizedResult.sizeAdvisory, true);
+
+    // Undersized payload (fewer bytes than its declared triangle data) is
+    // still rejected as incomplete, with the expected size for diagnostics.
+    const undersized = Buffer.alloc(84 + 50 * 2 - 10);
+    undersized.writeUInt32LE(2, 80);
+    const undersizedResult = validateStlStructure(write("undersized.stl", undersized));
+    assert.equal(undersizedResult.valid, false);
+    assert.equal(undersizedResult.reason, "size-mismatch");
+    assert.equal(undersizedResult.expected, 184);
+
+    // HTML error payload: no NULs, no facets — still rejected.
+    const html = Buffer.from("<!doctype html><html><body>Not Found</body></html>" + "x".repeat(60));
+    const htmlResult = validateStlStructure(write("error.stl", html));
+    assert.equal(htmlResult.valid, false);
+});
+
 test("creator-supplied ZIP downloads keep their original route; raw files use the canonical route", () => {
     // Creator-supplied ZIPs are original downloadable assets. Their metadata
     // download URLs can be relative or point at other MMF asset hosts; the
@@ -293,7 +339,7 @@ test("the metadata redaction boundary preserves MMF asset routes and sentinels s
     assert.equal(describeRawUrl("[URL redacted]").normalizedParseable, false);
 });
 
-test("unapproved and malformed redirects never reach the next request or leak the target", async () => {
+test("unapproved and malformed redirects never reach the next request or leak the target", async (t) => {
     for (const location of [
         "https://example.invalid/?sig=hidden",
         "https://127.0.0.1/?sig=hidden",
@@ -303,8 +349,8 @@ test("unapproved and malformed redirects never reach the next request or leak th
         "https://user@dlcc.myminifactory.com" + signature,
         "https://[bad-url]/",
         "//dlcc.myminifactory.com" + signature,
-        "https://dlcc.myminifactory.com/undocumented/?exp=1&sig=hidden",
-        image
+        "https://dlcc.myminifactory.com.evil.tld/undocumented/?exp=1&sig=hidden",
+        "https://dlcc.evil-myminifactory.com/undocumented/?exp=1&sig=hidden"
     ]) {
         const calls = [];
         await assert.rejects(download({ purpose: "whole-model", url: whole, cookie },
@@ -315,6 +361,29 @@ test("unapproved and malformed redirects never reach the next request or leak th
             return true;
         });
         assert.equal(calls.length, 1);
+    }
+    // Live-observed on model 93540: a whole-model redirect to a per-file
+    // signed asset on the MMF CDN family is legitimate. It classifies as the
+    // cookie-free mmf-asset-cdn route (same trust decision the per-file
+    // purpose already makes) and must NOT consume the external-hop budget in
+    // a way that blocks the transfer: it is followed without credentials.
+    {
+        const dir = await mkdtemp(path.join(tmpdir(), "mmf-fixture-"));
+        t.after(() => rm(dir, { recursive: true, force: true }));
+        const output = path.join(dir, "bytes");
+        const calls = [];
+        const result = await download({ purpose: "whole-model", url: whole, cookie, output, accept: "application/octet-stream" },
+            dispatch([
+                { status: 302, location: "https://dlcc.myminifactory.com/undocumented/?exp=1&sig=hidden" },
+                { status: 200 }
+            ], calls));
+        assert.equal(result.route, "mmf-asset-cdn");
+        assert.equal(result.status, 200);
+        assert.equal(await readFile(output, "utf8"), "fixture-bytes");
+        assert.equal(calls.length, 2, "the redirect target is actually fetched");
+        for (const call of calls.slice(1)) {
+            assert.equal(call.cookie, undefined, "no credentials on CDN hops");
+        }
     }
     await assert.rejects(download({ purpose: "file", url: "https://example.invalid/" },
         dispatch([], [])), { code: "MMF_DESTINATION_BLOCKED" });

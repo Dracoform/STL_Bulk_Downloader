@@ -304,12 +304,45 @@ function validateStlStructure(filePath) {
         if (triangleCount > 50_000_000) {
             return { valid: false, reason: "implausible-triangle-count", triangleCount, size };
         }
-        if (!/^\s*solid\b/i.test(head.toString("utf8"))) {
-            return { valid: false, reason: "size-mismatch", triangleCount, expected, size };
-        }
+        // Size mismatch: fall through to the binary-evidence check and the
+        // ASCII probe below instead of rejecting here — a padded/oversized
+        // binary payload (or one whose header merely starts with "solid") is
+        // valid STL data, while an undersized one is still rejected.
     }
 
     // ASCII STL fallback: no byte-length relation, accepted via facet content.
+    // Before rejecting: a binary STL whose 80-byte header happens to start
+    // with "solid" (common exporter quirk) and whose byte size is not exactly
+    // 84 + 50 * count (padded/oversized payloads, observed live on model
+    // 93540's skull-armians.stl) must not be misclassified as ASCII garbage.
+    // Binary evidence = NUL bytes in the payload region: real ASCII STL text
+    // never contains NULs, and HTML/JSON error pages never do either, so
+    // those rejections are preserved. Oversized/padded binaries are accepted
+    // with an advisory (transport already verified the transfer was
+    // complete); undersized payloads are still rejected — a payload smaller
+    // than its own declared triangle data is incomplete.
+    if (size >= 84) {
+        const triangleCount = head.readUInt32LE(80);
+        if (triangleCount > 0 && triangleCount <= 50_000_000) {
+            const expected = 84 + triangleCount * 50;
+            if (size >= expected) {
+                const probe = Buffer.alloc(Math.min(size, 4096));
+                try {
+                    const handle = fs.openSync(filePath, "r");
+                    fs.readSync(handle, probe, 0, probe.length, 0);
+                    fs.closeSync(handle);
+                } catch (_error) {
+                    return { valid: false, reason: "unreadable", size };
+                }
+                if (probe.includes(0)) {
+                    return {
+                        valid: true, reason: "binary", triangleCount, size,
+                        ...(size !== expected ? { expected, sizeAdvisory: true } : {})
+                    };
+                }
+            }
+        }
+    }
     try {
         const probe = Buffer.alloc(Math.min(size, 4096));
         const handle = fs.openSync(filePath, "r");
@@ -321,6 +354,13 @@ function validateStlStructure(filePath) {
         }
     } catch (_error) {
         // fall through to structural failure
+    }
+    if (size >= 84) {
+        const triangleCount = head.readUInt32LE(80);
+        if (triangleCount > 0 && triangleCount <= 50_000_000) {
+            const expected = 84 + triangleCount * 50;
+            return { valid: false, reason: "size-mismatch", triangleCount, expected, size };
+        }
     }
     return { valid: false, reason: size < 84 ? "too-small" : "size-mismatch", size };
 }
@@ -360,6 +400,12 @@ async function main() {
             const expected = structure.expected !== undefined ? ` expectedSize=${structure.expected}` : "";
             throw Object.assign(new Error(`STL structure invalid (${structure.reason}) in output file.${detail}${expected} actualSize=${structure.size ?? "unknown"}`), { code: "MMF_STL_STRUCTURE" });
         }
+        if (structure.valid && structure.sizeAdvisory) {
+            // Advisory only: the payload is kept; the STL header's own byte
+            // accounting disagrees with the delivered size (upstream metadata
+            // inconsistency, observed live on model 93540).
+            console.error(`[MMF] STL structure advisory: reason=${structure.reason} triangleCount=${structure.triangleCount} expectedSize=${structure.expected} actualSize=${structure.size} — payload kept (transport transfer completed; header size accounting disagrees, likely upstream metadata inconsistency).`);
+        }
     }
     process.stdout.write(`${result.status} ${result.challenge}\n`);
 }
@@ -373,8 +419,14 @@ if (require.main === module) {
         } else if (error.code === "MMF_DESTINATION_BLOCKED") {
             console.error(`[MMF] Download incomplete: ${error.message}`);
             process.exitCode = 90;
+        } else if (error.code === "MMF_STL_STRUCTURE") {
+            // Distinguishable from a network failure: the HTTP transfer
+            // itself completed (status 200 + diagnostics above); local
+            // structural validation rejected the payload afterwards.
+            console.error(`[MMF] Download incomplete: local STL structure validation rejected the downloaded payload (HTTP transfer completed successfully). ${error.message}`);
+            process.exitCode = 24;
         } else {
-            console.error("[MMF] Download incomplete: transfer or output failure.");
+            console.error(`[MMF] Download incomplete: transfer or output failure. ${error.message || ""}`.trimEnd());
             process.exitCode = ["ENOSPC", "EACCES", "EPERM", "EROFS"].includes(error.code) ? 23 : 1;
         }
     });
