@@ -51,6 +51,31 @@ the journal, preview before apply. The original flat `stl_files/` migration
 is unchanged. Step 2 also adopts an existing alpha.28 model directory so
 nothing re-downloads before the user runs the migration.
 
+## Corrected: "Load Models" button stuck at "Loading..."
+
+Changing creators and successfully populating the model list left the Load
+Models button stuck at "Loading..." (disabled-label restoration was skipped
+because the label helper early-returned on progress labels). The loading
+state now lives in a dedicated controller (`gui/load-button-state.js`) with
+request-generation guards:
+
+- While retrieving: "Loading..." and disabled.
+- On every exit path — success, cached retrieval, failure, cancellation,
+  empty result, stale response — the `finally` cleanup restores the enabled
+  state and the label reflecting the CURRENT selection ("Load Creator
+  Models" / "Load All Models").
+- Switching creators mid-run never retains the previous creator's loading
+  state: the old run's cleanup restores the button for the new selection.
+- Cached catalog retrieval follows the same transitions as network retrieval.
+- Stale asynchronous responses are discarded: neither their results nor
+  their cleanup may overwrite the state of a newer run or a newly selected
+  creator.
+
+Targeted regression tests (`_tools/test_load_button_state.js`) cover
+successful retrieval, cached retrieval, failed retrieval, cancellation/
+stale-after-creator-switch, repeated creator switching and mid-run label
+refresh.
+
 ## Verification
 
 10 archive-layout acceptance tests (including the alpha.28 repair, the
