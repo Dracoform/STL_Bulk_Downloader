@@ -224,6 +224,10 @@ function failedRetrievalRestoresButton() {
             const button = document.getElementById("autoLoadMyIdsBtn");
             const status = () => (document.getElementById("statusMessage") || {}).textContent || "";
             button.click();
+            // The failure retrieval also starts asynchronously (confirmation
+            // round trip first); wait for the FAILURE REPORT itself.
+            const failureReported = await waitFor(() => status().includes("fixture retrieval failure") ? status() : null, 12000);
+            if (!failureReported) throw new Error("failed retrieval never reported its result; status=" + status());
             const restored = await waitFor(() => button.textContent !== "Loading..." && !button.disabled ? button : null, 10000);
             if (!restored) throw new Error("button stuck in loading state after a failed retrieval; status=" + status());
             return {

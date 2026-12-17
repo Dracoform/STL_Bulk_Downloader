@@ -23,8 +23,10 @@ function toBashPath(p) {
 }
 
 function bash(args, { cwd, env = {}, input = "" } = {}) {
+    // Args are mapped to POSIX-style paths for Git Bash; the spawn cwd must
+    // stay a native Windows path (Node cannot chdir into "/d/...").
     return spawnSync(BASH, args.map(toBashPath), {
-        cwd: toBashPath(cwd),
+        cwd,
         env: { ...process.env, PATH: TEST_PATH, ...env },
         encoding: "utf8",
         input,
