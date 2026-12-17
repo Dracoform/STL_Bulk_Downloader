@@ -54,6 +54,19 @@ jobs:
           bash _tools/test_preserve_declared_zips.sh
           bash _tools/test_description_formatting.sh
 
+      - name: Renderer interaction smoke (mandatory release gate)
+        shell: bash
+        run: |
+          set -e
+          # Real Electron renderer interaction against the production
+          # gui/index.html with the production sandboxed preload: creator
+          # browsing, creator selection, model loading, repeated creator
+          # switching and failed retrieval — asserting the Load Models button
+          # never stays stuck in "Loading..." and the sandbox has no Node
+          # integration. Node-based module tests and startup smokes cannot
+          # catch this defect class.
+          node _tools/test_renderer_interaction.js
+
       - name: Build Windows installer (NSIS x64, unsigned)
         run: npm run dist:win -- --publish never
 

@@ -436,7 +436,7 @@ let loadButtonControllerInstance = null;
 
 function getLoadButtonController() {
     if (!loadButtonControllerInstance) {
-        const { LoadButtonController } = require("./load-button-state");
+        const { LoadButtonController } = window.MmfLoadButtonState;
         loadButtonControllerInstance = new LoadButtonController(
             elements.autoLoadMyIdsBtn,
             () => (selectedCreator ? String(selectedCreator.id) : null)
