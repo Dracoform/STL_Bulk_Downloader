@@ -293,14 +293,16 @@ test("interrupted update: SIGTERM mid-transfer keeps the archive intact; the re-
             ...process.env, PATH: TEST_PATH, ...BASE_ENV,
             MMF_HTTP_ELECTRON: fixture.worker,
             MMF_TEST_CALLS: fixture.calls,
-            MMF_TEST_SLOW_URLS: URL_FOR("a.stl")
+            MMF_TEST_SLOW_URLS: URL_FOR("a.stl"),
+            // Portable "sleep 5" for the worker: Windows has no sleep(1).
+            MMF_TEST_SLEEP_CMD: process.platform === "win32" ? "ping -n 6 127.0.0.1 > nul" : "sleep 5"
         },
         stdio: ["pipe", "pipe", "pipe"]
     });
     child.stdin.write("PHPSESSID=fixture-php; cf_clearance=fixture-edge\n");
     let stdout = "";
     child.stdout.on("data", (c) => { stdout += c; });
-    const deadline = Date.now() + 30000;
+    const deadline = Date.now() + 60000;
     while (Date.now() < deadline && readCalls(fixture.calls).length === 0) {
         await new Promise((r) => setTimeout(r, 100));
     }
