@@ -160,11 +160,13 @@ test("binary STL structure: valid binary, ASCII and truncated transfers are told
     assert.deepEqual({ ...validateStlStructure(write("valid.stl", binary)) },
         { valid: true, reason: "binary", triangleCount: 2, size: 184 });
 
-    // Truncated binary STL (one triangle missing): invalid with the expected size.
+    // Binary STL with a size accounting anomaly: advisory only, payload kept
+    // (archival preservation — the slicer decides usability).
     const truncated = binary.subarray(0, 134);
     const truncatedResult = validateStlStructure(write("truncated.stl", truncated));
-    assert.equal(truncatedResult.valid, false);
-    assert.equal(truncatedResult.reason, "size-mismatch");
+    assert.equal(truncatedResult.valid, true);
+    assert.equal(truncatedResult.reason, "binary");
+    assert.equal(truncatedResult.sizeAdvisory, true);
     assert.equal(truncatedResult.expected, 184);
     assert.equal(truncatedResult.size, 134);
 
@@ -174,12 +176,13 @@ test("binary STL structure: valid binary, ASCII and truncated transfers are told
     assert.equal(asciiResult.valid, true);
     assert.equal(asciiResult.reason, "ascii");
 
-    // A binary STL whose header claims an implausible count is invalid.
+    // A binary STL whose header claims an implausible count is still kept —
+    // advisory only (unknown-payload classification, no rejection).
     const absurd = Buffer.alloc(84 + 50);
     absurd.writeUInt32LE(60000000, 80);
     const absurdResult = validateStlStructure(write("absurd.stl", absurd));
-    assert.equal(absurdResult.valid, false);
-    assert.equal(absurdResult.reason, "implausible-triangle-count");
+    assert.equal(absurdResult.valid, true);
+    assert.equal(absurdResult.reason, "unknown-payload");
 
     // Non-STL outputs (e.g. .zip archives, image files) are not structure-checked.
     const zip = write("archive.zip", Buffer.from("PK\x03\x04"));
@@ -187,7 +190,7 @@ test("binary STL structure: valid binary, ASCII and truncated transfers are told
     assert.equal(validateStlStructure(write("thumb.jpg", Buffer.from("fake"))).reason, "not-stl");
 });
 
-test("binary STL with a solid-prefixed header or padded size is accepted with an advisory; undersized payloads stay rejected", async (t) => {
+test("archival preservation: only empty files and HTML/error responses are rejected; structural anomalies are advisory", async (t) => {
     const dir = await mkdtemp(path.join(tmpdir(), "mmf-fixture-"));
     t.after(() => rm(dir, { recursive: true, force: true }));
     const write = (name, buffer) => {
@@ -196,11 +199,10 @@ test("binary STL with a solid-prefixed header or padded size is accepted with an
         return file;
     };
 
-    // Live-observed on model 93540 (skull-armians.stl): a valid binary STL
-    // whose 80-byte header starts with "solid" (exporter quirk) and whose
-    // byte size exceeds 84 + 50 * triangleCount (padding). NUL bytes in the
-    // payload region prove binary data; ASCII text and HTML never contain
-    // NULs, so those rejections are preserved.
+    // Live-observed on model 93540 (skull-armians.stl): a binary STL whose
+    // 80-byte header starts with "solid" (exporter quirk) and whose byte size
+    // does not match 84 + 50 * triangleCount. Kept byte-for-byte with an
+    // advisory — never re-downloaded, never rejected.
     const padded = Buffer.alloc(84 + 50 * 3 + 16); // 16 trailing padding bytes
     padded.writeUInt32LE(3, 80);
     padded.write("solid colors", 0, "latin1");
@@ -210,27 +212,32 @@ test("binary STL with a solid-prefixed header or padded size is accepted with an
     assert.equal(paddedResult.sizeAdvisory, true);
     assert.equal(paddedResult.expected, 84 + 50 * 3);
 
-    // Oversized binary without the solid prefix is accepted the same way.
-    const oversized = Buffer.alloc(84 + 50 * 2 + 64);
-    oversized.writeUInt32LE(2, 80);
-    const oversizedResult = validateStlStructure(write("oversized.stl", oversized));
-    assert.equal(oversizedResult.valid, true, JSON.stringify(oversizedResult));
-    assert.equal(oversizedResult.reason, "binary");
-    assert.equal(oversizedResult.sizeAdvisory, true);
-
-    // Undersized payload (fewer bytes than its declared triangle data) is
-    // still rejected as incomplete, with the expected size for diagnostics.
+    // An undersized payload whose header accounting disagrees is kept too:
+    // the transport layer is responsible for transfer completeness, not the
+    // structural check.
     const undersized = Buffer.alloc(84 + 50 * 2 - 10);
     undersized.writeUInt32LE(2, 80);
     const undersizedResult = validateStlStructure(write("undersized.stl", undersized));
-    assert.equal(undersizedResult.valid, false);
-    assert.equal(undersizedResult.reason, "size-mismatch");
-    assert.equal(undersizedResult.expected, 184);
+    assert.equal(undersizedResult.valid, true);
+    assert.equal(undersizedResult.reason, "binary");
+    assert.equal(undersizedResult.sizeAdvisory, true);
 
-    // HTML error payload: no NULs, no facets — still rejected.
+    // Non-STL-looking binary payload (no recognizable STL structure): kept.
+    const junk = Buffer.concat([Buffer.alloc(20, 0x41), Buffer.alloc(80, 0)]);
+    const junkResult = validateStlStructure(write("weird.stl", junk));
+    assert.equal(junkResult.valid, true);
+    assert.equal(junkResult.reason, "unknown-payload");
+
+    // Empty file: rejected.
+    const emptyResult = validateStlStructure(write("empty.stl", Buffer.alloc(0)));
+    assert.equal(emptyResult.valid, false);
+    assert.equal(emptyResult.reason, "empty");
+
+    // HTML error payload: rejected (not the requested asset).
     const html = Buffer.from("<!doctype html><html><body>Not Found</body></html>" + "x".repeat(60));
     const htmlResult = validateStlStructure(write("error.stl", html));
     assert.equal(htmlResult.valid, false);
+    assert.equal(htmlResult.reason, "html-response");
 });
 
 test("creator-supplied ZIP downloads keep their original route; raw files use the canonical route", () => {

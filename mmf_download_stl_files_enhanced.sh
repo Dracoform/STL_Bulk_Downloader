@@ -4290,7 +4290,7 @@ fi
 if [[ "$supplementary_failed_downloads" -gt 0 ]] && [[ "$required_failed_downloads" -le 0 ]] && [[ "$models_blocked_by_policy" -le 0 ]]; then
     echo -e "${GREEN}All $models_completed_successfully models backed up successfully. $supplementary_failed_downloads supplementary images unavailable.${NC}"
 fi
-echo -e "${BLUE}Output structure: models/<Creator>/<Model>/{STL/ archives, Images/ previews, model_<id>.json}${NC}"
+echo -e "${BLUE}Output structure: <workspace>/<Creator>/<Model>/{STL/ archives, Images/ previews, model_<id>.json} — the configured workspace is the archive root${NC}"
 echo ""
 
 echo "Sample of generated directories:"

@@ -295,74 +295,55 @@ function validateStlStructure(filePath) {
         return { valid: false, reason: "unreadable", size };
     }
 
-    if (size >= 84) {
-        const triangleCount = head.readUInt32LE(80);
-        const expected = 84 + triangleCount * 50;
-        if (size === expected) {
-            return { valid: true, reason: "binary", triangleCount, size };
-        }
-        if (triangleCount > 50_000_000) {
-            return { valid: false, reason: "implausible-triangle-count", triangleCount, size };
-        }
-        // Size mismatch: fall through to the binary-evidence check and the
-        // ASCII probe below instead of rejecting here — a padded/oversized
-        // binary payload (or one whose header merely starts with "solid") is
-        // valid STL data, while an undersized one is still rejected.
+    // Archival preservation policy (per operator instruction): this is an
+    // archival downloader, not a mesh validation or repair tool. The payload
+    // is preserved byte-for-byte whenever the transfer itself succeeded.
+    // Rejections are limited to payloads that are clearly NOT the requested
+    // asset: empty files and HTML/login/error responses. STL structural
+    // anomalies (unexpected triangle counts, trailing/padded data, header
+    // size accounting discrepancies, ASCII-vs-binary ambiguity) are advisory
+    // only — the slicer decides whether a downloaded model is usable.
+    if (size === 0) {
+        return { valid: false, reason: "empty", size };
     }
 
-    // ASCII STL fallback: no byte-length relation, accepted via facet content.
-    // Before rejecting: a binary STL whose 80-byte header happens to start
-    // with "solid" (common exporter quirk) and whose byte size is not exactly
-    // 84 + 50 * count (padded/oversized payloads, observed live on model
-    // 93540's skull-armians.stl) must not be misclassified as ASCII garbage.
-    // Binary evidence = NUL bytes in the payload region: real ASCII STL text
-    // never contains NULs, and HTML/JSON error pages never do either, so
-    // those rejections are preserved. Oversized/padded binaries are accepted
-    // with an advisory (transport already verified the transfer was
-    // complete); undersized payloads are still rejected — a payload smaller
-    // than its own declared triangle data is incomplete.
-    if (size >= 84) {
-        const triangleCount = head.readUInt32LE(80);
-        if (triangleCount > 0 && triangleCount <= 50_000_000) {
-            const expected = 84 + triangleCount * 50;
-            if (size >= expected) {
-                const probe = Buffer.alloc(Math.min(size, 4096));
-                try {
-                    const handle = fs.openSync(filePath, "r");
-                    fs.readSync(handle, probe, 0, probe.length, 0);
-                    fs.closeSync(handle);
-                } catch (_error) {
-                    return { valid: false, reason: "unreadable", size };
-                }
-                if (probe.includes(0)) {
-                    return {
-                        valid: true, reason: "binary", triangleCount, size,
-                        ...(size !== expected ? { expected, sizeAdvisory: true } : {})
-                    };
-                }
-            }
-        }
-    }
+    let probe = null;
     try {
-        const probe = Buffer.alloc(Math.min(size, 4096));
+        probe = Buffer.alloc(Math.min(size, 4096));
         const handle = fs.openSync(filePath, "r");
         fs.readSync(handle, probe, 0, probe.length, 0);
         fs.closeSync(handle);
-        const text = probe.toString("utf8");
-        if (/^\s*solid\b/i.test(text) && /\bfacet\b|endsolid/i.test(text)) {
-            return { valid: true, reason: "ascii", size };
-        }
     } catch (_error) {
-        // fall through to structural failure
+        return { valid: false, reason: "unreadable", size };
     }
+
+    if (/^\s*<(?:!doctype\s+html|html|head|body)\b/i.test(probe.toString("utf8"))) {
+        return { valid: false, reason: "html-response", size };
+    }
+
+    // Classification + advisories (never a rejection): binary STLs carry the
+    // triangle count at offset 80 with exactly 50 bytes per triangle.
     if (size >= 84) {
         const triangleCount = head.readUInt32LE(80);
-        if (triangleCount > 0 && triangleCount <= 50_000_000) {
-            const expected = 84 + triangleCount * 50;
-            return { valid: false, reason: "size-mismatch", triangleCount, expected, size };
+        const expected = 84 + triangleCount * 50;
+        if (triangleCount > 0 && triangleCount <= 50_000_000 && probe.includes(0)) {
+            if (size === expected) {
+                return { valid: true, reason: "binary", triangleCount, size };
+            }
+            return { valid: true, reason: "binary", triangleCount, expected, size, sizeAdvisory: true };
         }
+        if (/^\s*solid\b/i.test(probe.toString("utf8")) && /\bfacet\b|endsolid/i.test(probe.toString("utf8"))) {
+            return { valid: true, reason: "ascii", size };
+        }
+        return {
+            valid: true, reason: triangleCount > 0 && triangleCount <= 50_000_000 ? "binary" : "unknown-payload",
+            ...(triangleCount > 0 && triangleCount <= 50_000_000 ? { triangleCount, expected, sizeAdvisory: size !== expected } : { size })
+        };
     }
-    return { valid: false, reason: size < 84 ? "too-small" : "size-mismatch", size };
+    if (/^\s*solid\b/i.test(probe.toString("utf8")) && /\bfacet\b|endsolid/i.test(probe.toString("utf8"))) {
+        return { valid: true, reason: "ascii", size };
+    }
+    return { valid: true, reason: "unknown-payload", size };
 }
 
 async function main() {
