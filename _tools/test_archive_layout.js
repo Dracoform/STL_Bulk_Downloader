@@ -15,8 +15,24 @@ const step2 = path.join(repository, "mmf_download_stl_files_enhanced.sh");
 const migrate = path.join(repository, "mmf-migrate-layout.sh");
 const layoutModule = require("../electron/archive-layout");
 
-const nativeTool = (name) => spawnSync("which", [name]).status === 0;
-const nativeReady = ["jq", "zip", "unzip"].every(nativeTool);
+// Native-tool availability must mirror what the pipeline actually resolves:
+// `which` for POSIX, and on Windows the vendored tools/ binaries (the same
+// mmf-archive-tools resolver the app uses) plus jq from PATH. A plain
+// `which zip` fails on Windows runners even though the app ships zip.exe,
+// which used to silently skip the whole native suite on the platform that
+// ships the app.
+const nativeTool = (name) => spawnSync("which", [name]).status === 0
+    || spawnSync("bash", ["-c", `command -v ${name}`],
+        { env: { ...process.env, PATH: TEST_PATH } }).status === 0;
+const vendoredTool = (name) => {
+    if (process.platform !== "win32") return true;
+    const candidates = [
+        path.join(repository, "tools", `${name}.exe`),
+        path.join(repository, `${name}.exe`)
+    ];
+    return candidates.some((candidate) => fs.existsSync(candidate));
+};
+const nativeReady = ["jq", "zip", "unzip"].every((name) => nativeTool(name) || vendoredTool(name));
 // Windows runners expose the workflow's Git Bash as "bash" on PATH; POSIX has /bin/bash.
 const BASH = process.platform === "win32" ? "bash" : "/bin/bash";
 const TEST_PATH = process.platform === "win32"

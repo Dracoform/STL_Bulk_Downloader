@@ -35,8 +35,13 @@ function bash(args, { cwd, env = {}, input = "" } = {}) {
 }
 
 test("shuffled metadata with pairwise-swapped declared sizes keeps every filename bound to its own payload", (t) => {
-    const native = spawnSync("bash", ["-c", "command -v jq && command -v zip"], { env: { ...process.env, PATH: TEST_PATH } });
-    if (native.status !== 0) t.skip("requires native jq and zip");
+    // Mirror the pipeline's tool resolution: jq from PATH, and on Windows the
+    // vendored tools/ binaries the app itself ships (mmf-archive-tools).
+    const jqAvailable = spawnSync("bash", ["-c", "command -v jq"], { env: { ...process.env, PATH: TEST_PATH } }).status === 0;
+    const unzipAvailable = spawnSync("bash", ["-c", "command -v unzip"], { env: { ...process.env, PATH: TEST_PATH } }).status === 0
+        || (process.platform === "win32" && fs.existsSync(path.join(REPO, "tools", "unzip.exe")));
+    if (!jqAvailable || !unzipAvailable) t.skip("requires native jq and unzip (or the vendored Windows tools)");
+    const unzip = process.platform === "win32" ? path.join(REPO, "tools", "unzip.exe") : "unzip";
 
     const workspace = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "asset-assoc-")));
     t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
@@ -112,7 +117,7 @@ console.log("200");
     const archive = path.join(modelDir, "Shuffled_Sizes.zip");
     assert.equal(fs.existsSync(archive), true, `archive missing:\n${run.stdout}\n${run.stderr}`);
     for (const f of files) {
-        const entry = spawnSync("unzip", ["-p", archive, f.filename], { encoding: "utf8", env: { ...process.env, PATH: TEST_PATH } });
+        const entry = spawnSync(unzip, ["-p", archive, f.filename], { encoding: "utf8", env: { ...process.env, PATH: TEST_PATH } });
         assert.equal(entry.status, 0, `entry ${f.filename} missing from the archive: ${entry.stderr}`);
         assert.equal(entry.stdout, f.payload, `${f.filename} must contain its own payload`);
     }
