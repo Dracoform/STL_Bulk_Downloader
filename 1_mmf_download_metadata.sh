@@ -478,6 +478,14 @@ METADATA_REFRESHED=0
 METADATA_REFRESH_FAILED=0
 
 echo -e "${BLUE}Starting download of $total model metadata files...${NC}"
+# Unconditional startup diagnostic: the update-check refresh mode is
+# configured in the GUI and can otherwise be silently absent from the
+# subprocess environment.
+if [[ "$METADATA_REFRESH" == "1" ]]; then
+    echo "Update checking: ENABLED — metadata for archived models is refreshed into .fresh side files for the Step 2 comparison."
+else
+    echo "Update checking: disabled — existing valid metadata is skipped without refreshing (resume-safe as before)."
+fi
 emit_progress_event "{\"step\":\"metadata\",\"event\":\"start\",\"total\":$total}"
 echo "JSON files will be saved in: $DOWNLOAD_ROOT"
 echo "Rate limited (~10 requests/min, ${METADATA_DELAY_SEC}s delay between requests)"

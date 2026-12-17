@@ -4017,6 +4017,13 @@ fi
 echo -e "${BLUE}Extracting download URLs, images, and creating per-model ZIP files...${NC}"
 echo -e "${YELLOW}This will take a while - respecting rate limits${NC}"
 echo -e "${YELLOW}Press Ctrl+C to stop at any time${NC}"
+# Unconditional startup diagnostic: the update check is configured in the
+# GUI and can otherwise be silently absent from the subprocess environment.
+if [[ "$CHECK_UPDATES" == "1" ]]; then
+    echo "Update checking: ENABLED — existing models are re-verified against fresh metadata; only changed assets transfer."
+else
+    echo "Update checking: disabled — already archived models are skipped without refreshing their metadata."
+fi
 echo ""
 
 current_file=0
@@ -4041,6 +4048,7 @@ models_update_checked=0
 models_update_unchanged=0
 models_update_updated=0
 models_update_failed=0
+models_update_skipped_no_fresh=0
 update_new_assets=0
 update_revised_assets=0
 update_versions_preserved=0
@@ -4187,7 +4195,8 @@ for json_file in "${model_json_files[@]}"; do
                 fi
                 # "unavailable": fall back to the legacy skip below.
             else
-                echo -e "  ${CYAN}[UPDCHK] No fresh metadata side file for model ${model_id} (refresh disabled or failed) — skipping as before.${NC}"
+                models_update_skipped_no_fresh=$((models_update_skipped_no_fresh + 1))
+                echo -e "  ${CYAN}[UPDCHK] No fresh metadata side file for model ${model_id} (refresh failed or the model was not refreshed) — not update-checked this run, skipping as before.${NC}"
             fi
         fi
         if [[ "$update_handled" -eq 0 ]]; then
@@ -4675,6 +4684,9 @@ fi
 if [[ "$CHECK_UPDATES" == "1" ]]; then
 echo -e "${GREEN}Update check (existing models for updates):${NC}"
 echo -e "  Models checked: $models_update_checked (unchanged: $models_update_unchanged, updated: $models_update_updated, failed: $models_update_failed)"
+if [[ "$models_update_skipped_no_fresh" -gt 0 ]]; then
+echo -e "  ${YELLOW}Models NOT checked (fresh metadata unavailable — refresh failed): $models_update_skipped_no_fresh${NC}"
+fi
 echo -e "  New assets: $update_new_assets"
 echo -e "  Revised assets: $update_revised_assets"
 echo -e "  Historical archive versions preserved in _versions: $update_versions_preserved"

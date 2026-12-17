@@ -14,6 +14,33 @@ const TEST_PATH = process.platform === "win32" ? process.env.PATH : "/home/hermy
 const REPO = path.resolve(__dirname, "..");
 const BASH = process.platform === "win32" ? "bash" : "/bin/bash";
 const STEP2 = path.join(REPO, "mmf_download_stl_files_enhanced.sh");
+const { buildWorkflowEnvironment } = require(path.join(REPO, "electron", "workflow-environment.js"));
+
+// The PRODUCT environment passes through the real Electron step-environment
+// builder exactly as the packaged app does (alpha.32 regression: the GUI's
+// update-check settings were configured but silently stripped by the step
+// allowlists). Only the suite's offline-worker knobs are appended afterwards
+// — they are not product variables and must never weaken the production
+// filter.
+function pipelineEnv(step, configured, testControls = {}) {
+    return {
+        ...buildWorkflowEnvironment(step, process.env, configured, process.platform),
+        ...testControls
+    };
+}
+
+function step2Configured(worker) {
+    return {
+        PATH: process.env.PATH,
+        MMF_HTTP_ELECTRON: worker,
+        MMF_EMIT_PROGRESS: "1",
+        MMF_STL_FILE_DELAY_SEC: "0",
+        MMF_IMAGE_DELAY_SEC: "0",
+        MMF_MIN_FREE_SPACE_GB: "0",
+        MMF_ARCHIVE_MODE: "0",
+        MMF_CHECK_UPDATES: "0"
+    };
+}
 
 function toBashPath(p) {
     if (process.platform !== "win32") return p;
@@ -89,16 +116,12 @@ fs.writeFileSync(process.argv[4], payload, { mode: 0o600 });
 console.log("200");
 `, { mode: 0o700 });
 
-    const env = {
+    const env = pipelineEnv("step2-full", step2Configured(worker), {
         HOME: workspace,
-        MMF_HTTP_ELECTRON: worker,
         MMF_WHOLE_MODEL_ROUTE: "0",
-        MMF_MIN_FREE_SPACE_MB: "0",
         MMF_DISK_MARGIN_MB_PER_FILE: "0",
-        MMF_DISK_MARGIN_MB_MODEL: "0",
-        MMF_STL_FILE_DELAY_SEC: "0",
-        MMF_IMAGE_DELAY_SEC: "0"
-    };
+        MMF_DISK_MARGIN_MB_MODEL: "0"
+    });
     const run = bash([STEP2], { cwd: workspace, env, input: "PHPSESSID=fixture-php; cf_clearance=fixture-edge\n" });
     assert.equal(run.status, 0, run.stderr + run.stdout);
 

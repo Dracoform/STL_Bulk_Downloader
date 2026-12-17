@@ -12,11 +12,18 @@ const downloadVariables = ["MMF_HTTP_ELECTRON", "MMF_EMIT_PROGRESS"];
 const assetVariables = [
     ...downloadVariables, "MMF_STL_FILE_DELAY_SEC", "MMF_IMAGE_DELAY_SEC", "MMF_MODEL_IDS_FILTER",
     "MMF_CATEGORY_SELECTION_JSON", "MMF_CATEGORY_SELECTION_TAG_NAMES_JSON", "MMF_NAMING_FORMAT",
-    "MMF_MAX_NAME_LENGTH"
+    "MMF_MAX_NAME_LENGTH",
+    // Disk reserve and Archive Mode shape the asset pipeline's failure
+    // behaviour; the update check decides whether archived models are
+    // re-verified. All three are consumed by mmf_download_stl_files_enhanced.sh.
+    "MMF_MIN_FREE_SPACE_GB", "MMF_ARCHIVE_MODE", "MMF_CHECK_UPDATES"
 ];
 const stepVariables = new Map([
     ["originals", ["ELECTRON_RUN_AS_NODE"]],
-    ["step1", [...downloadVariables, "MMF_METADATA_DELAY_SEC", "MMF_DOWNLOAD_ROOT", "MMF_MODEL_IDS_PATH"]],
+    // Step 1 consumes the update-check refresh flag: with update checking on,
+    // existing valid metadata is refreshed into .fresh side files instead of
+    // being skipped outright.
+    ["step1", [...downloadVariables, "MMF_METADATA_DELAY_SEC", "MMF_DOWNLOAD_ROOT", "MMF_MODEL_IDS_PATH", "MMF_METADATA_REFRESH"]],
     ["step2-test", assetVariables],
     ["step2-full", assetVariables],
     ["step3", ["MMF_BASE_PATH", "MMF_EXTRACT_IN_PLACE"]],

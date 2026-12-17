@@ -11,6 +11,47 @@ const { once } = require("node:events");
 const path = require("node:path");
 const { buildWorkflowEnvironment, writeWorkflowCredential } = require("../electron/workflow-environment");
 
+test("update-check configuration passes through the real allowlists (alpha.32 regression)", () => {
+    // Alpha.32 configured MMF_METADATA_REFRESH/MMF_CHECK_UPDATES in the step
+    // environment but the allowlists stripped both, so the live GUI run
+    // never refreshed metadata and never ran the update check.
+    const ambient = { PATH: "/bin", HOME: "/fixture/home", MMF_CHECK_UPDATES: "0", MMF_METADATA_REFRESH: "1" };
+
+    const step1On = buildWorkflowEnvironment("step1", ambient, {
+        PATH: "/approved/bin", MMF_METADATA_REFRESH: "1"
+    }, "linux");
+    assert.equal(step1On.MMF_METADATA_REFRESH, "1", "step1 must pass the refresh flag when configured");
+
+    const step1Off = buildWorkflowEnvironment("step1", ambient, { PATH: "/approved/bin" }, "linux");
+    assert.equal(step1Off.MMF_METADATA_REFRESH, undefined, "an unconfigured flag must be stripped, not ambient-sourced");
+
+    const step2On = buildWorkflowEnvironment("step2-full", ambient, {
+        PATH: "/approved/bin", MMF_CHECK_UPDATES: "1", MMF_MIN_FREE_SPACE_GB: "10", MMF_ARCHIVE_MODE: "1"
+    }, "linux");
+    assert.equal(step2On.MMF_CHECK_UPDATES, "1", "step2 must pass the update-check flag when configured");
+    assert.equal(step2On.MMF_MIN_FREE_SPACE_GB, "10", "step2 must pass the disk reserve (was silently stripped before)");
+    assert.equal(step2On.MMF_ARCHIVE_MODE, "1", "step2 must pass Archive Mode (was silently stripped before)");
+
+    const step2Test = buildWorkflowEnvironment("step2-test", ambient, {
+        PATH: "/approved/bin", MMF_CHECK_UPDATES: "0"
+    }, "linux");
+    assert.equal(step2Test.MMF_CHECK_UPDATES, "0");
+
+    // The strict boundary is unchanged: ambient values of the same names
+    // never leak, and steps without an update-check surface stay clean.
+    for (const step of ["step1", "step2-full", "step3"]) {
+        const env = buildWorkflowEnvironment(step, ambient, { PATH: "/approved/bin" }, "linux");
+        assert.equal(env.MMF_CHECK_UPDATES, undefined, `${step}: ambient MMF_CHECK_UPDATES must not leak`);
+        assert.equal(env.MMF_METADATA_REFRESH, undefined, `${step}: ambient MMF_METADATA_REFRESH must not leak`);
+    }
+    const step3 = buildWorkflowEnvironment("step3", ambient, {
+        PATH: "/approved/bin", MMF_CHECK_UPDATES: "1", MMF_METADATA_REFRESH: "1", MMF_BASE_PATH: "/fixture"
+    }, "linux");
+    assert.equal(step3.MMF_CHECK_UPDATES, undefined, "step3 consumes no update-check variables");
+    assert.equal(step3.MMF_METADATA_REFRESH, undefined);
+    assert.equal(step3.MMF_BASE_PATH, "/fixture");
+});
+
 test("POSIX workflow receives only expected variables in a child process", { skip: process.platform === "win32" }, () => {
     const ambient = {
         PATH: "/old/bin", HOME: "/fixture/home", LANG: "C.UTF-8", TMPDIR: "/fixture/tmp",

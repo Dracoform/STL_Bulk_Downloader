@@ -117,22 +117,53 @@ console.log("200");
     return { workspace, modelDir, stlDir, archive, calls, worker };
 }
 
-const BASE_ENV = {
-    MMF_HTTP_ELECTRON: "", // filled per fixture
-    MMF_WHOLE_MODEL_ROUTE: "0",
-    MMF_MIN_FREE_SPACE_MB: "0",
-    MMF_DISK_MARGIN_MB_PER_FILE: "0",
-    MMF_DISK_MARGIN_MB_MODEL: "0",
-    MMF_STL_FILE_DELAY_SEC: "0",
-    MMF_IMAGE_DELAY_SEC: "0",
-    MMF_METADATA_DELAY_SEC: "0",
-    MMF_CHECK_UPDATES: "1"
-};
+const { buildWorkflowEnvironment } = require(path.join(REPO, "electron", "workflow-environment.js"));
+
+// The PRODUCT environment goes through the real Electron step-environment
+// builder — exactly the path the packaged app takes — so a variable missing
+// from a step's allowlist is caught here instead of only in live testing
+// (the alpha.32 regression). Only the suite's worker-control knobs are
+// appended afterwards: they are not product variables and must never weaken
+// the production filter.
+function pipelineEnv(step, configured, testControls = {}) {
+    return {
+        ...buildWorkflowEnvironment(step, process.env, configured, process.platform),
+        ...testControls
+    };
+}
+
+function step2Configured(fixture, { checkUpdates = "1" } = {}) {
+    return {
+        PATH: process.env.PATH,
+        MMF_HTTP_ELECTRON: fixture.worker,
+        MMF_EMIT_PROGRESS: "1",
+        MMF_STL_FILE_DELAY_SEC: "0",
+        MMF_IMAGE_DELAY_SEC: "0",
+        MMF_MIN_FREE_SPACE_GB: "0",
+        MMF_ARCHIVE_MODE: "0",
+        MMF_CHECK_UPDATES: checkUpdates
+    };
+}
+
+// Not product variables: offline-worker controls and debug-only pipeline
+// overrides the GUI never configures.
+function step2TestControls(fixture) {
+    return {
+        HOME: fixture.workspace,
+        MMF_WHOLE_MODEL_ROUTE: "0",
+        MMF_DISK_MARGIN_MB_PER_FILE: "0",
+        MMF_DISK_MARGIN_MB_MODEL: "0",
+        MMF_TEST_CALLS: fixture.calls
+    };
+}
 
 function runStep2(fixture, extraEnv = {}) {
     return bash([STEP2], {
         cwd: fixture.workspace,
-        env: { ...BASE_ENV, MMF_HTTP_ELECTRON: fixture.worker, MMF_TEST_CALLS: fixture.calls, ...extraEnv },
+        env: {
+            ...pipelineEnv("step2-full", step2Configured(fixture), step2TestControls(fixture)),
+            ...extraEnv
+        },
         input: "PHPSESSID=fixture-php; cf_clearance=fixture-edge\n"
     });
 }
@@ -292,12 +323,12 @@ test("interrupted update: SIGTERM mid-transfer keeps the archive intact; the re-
     const child = spawn(BASH, [toBashPath(STEP2)], {
         cwd: fixture.workspace,
         env: {
-            ...process.env, PATH: TEST_PATH, ...BASE_ENV,
-            MMF_HTTP_ELECTRON: fixture.worker,
-            MMF_TEST_CALLS: fixture.calls,
-            MMF_TEST_SLOW_URLS: URL_FOR("a.stl"),
-            // Portable "sleep 5" for the worker: Windows has no sleep(1).
-            MMF_TEST_SLEEP_CMD: process.platform === "win32" ? "ping -n 6 127.0.0.1 > nul" : "sleep 5"
+            ...pipelineEnv("step2-full", step2Configured(fixture), {
+                ...step2TestControls(fixture),
+                MMF_TEST_SLOW_URLS: URL_FOR("a.stl"),
+                // Portable "sleep 5" for the worker: Windows has no sleep(1).
+                MMF_TEST_SLEEP_CMD: process.platform === "win32" ? "ping -n 6 127.0.0.1 > nul" : "sleep 5"
+            })
         },
         stdio: ["pipe", "pipe", "pipe"]
     });
@@ -328,6 +359,35 @@ test("interrupted update: SIGTERM mid-transfer keeps the archive intact; the re-
     assert.equal(versionsSnapshots(fixture).length, 1, "exactly one version snapshot after the completed update");
     assert.deepEqual(readArchivedMeta(fixture.workspace).files.items, metadata(freshFiles).files.items, "the update is committed after the re-run");
     assert.match(rerun.stdout, /updated: 1/);
+});
+
+test("models without a fresh side file are NOT checked and reported separately", (t) => {
+    const jqReady = bash(["-c", "command -v jq"]).status === 0;
+    if (!jqReady) t.skip("requires native jq");
+    // An archived model whose Step 1 refresh failed (no .fresh side file)
+    // must be skipped exactly as before AND counted as "not checked" — it
+    // must never inflate the checked/unchanged/failed numbers.
+    const fixture = makeFixture(t, { archivedFiles: UNCHANGED_FILES, freshFiles: UNCHANGED_FILES });
+    fs.rmSync(path.join(fixture.workspace, "_metadata", `model_${MODEL_ID}.fresh.json`), { force: true });
+    const archiveBefore = archiveBytes(fixture);
+
+    const run = runStep2(fixture);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.deepEqual(readCalls(fixture.calls), [], "a model without fresh metadata is skipped without transfers");
+    assert.equal(Buffer.compare(archiveBefore, archiveBytes(fixture)), 0);
+    assert.match(run.stdout, /Models checked: 0 \(unchanged: 0, updated: 0, failed: 0\)/);
+    assert.match(run.stdout, /Models NOT checked \(fresh metadata unavailable — refresh failed\): 1/);
+    assert.match(run.stdout, /Update checking: ENABLED/);
+});
+
+test("the startup diagnostic reports update checking as disabled when the GUI turns it off", (t) => {
+    const jqReady = bash(["-c", "command -v jq"]).status === 0;
+    if (!jqReady) t.skip("requires native jq");
+    const fixture = makeFixture(t, { archivedFiles: UNCHANGED_FILES, freshFiles: UNCHANGED_FILES });
+    const run = runStep2(fixture, { MMF_CHECK_UPDATES: "0" });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.match(run.stdout, /Update checking: disabled/);
+    assert.doesNotMatch(run.stdout, /Models checked: 1/, "a disabled check must not verify the archive");
 });
 
 test("zero-transfer subsequent run: after a committed update the same fresh metadata changes nothing", (t) => {

@@ -56,15 +56,31 @@ function bash(args, options) {
     return spawnSync(BASH, args.map(toBashPath), { encoding: "utf8", ...options });
 }
 
-const FIXTURE_ENV = {
-    PATH: TEST_PATH,
-    MMF_WHOLE_MODEL_ROUTE: "0",
-    MMF_MIN_FREE_SPACE_MB: "0",
-    MMF_DISK_MARGIN_MB_PER_FILE: "0",
-    MMF_DISK_MARGIN_MB_MODEL: "0",
-    MMF_STL_FILE_DELAY_SEC: "0",
-    MMF_IMAGE_DELAY_SEC: "0"
-};
+// The PRODUCT environment passes through the real Electron step-environment
+// builder exactly as the packaged app does (alpha.32 regression: the GUI's
+// update-check settings were configured but silently stripped by the step
+// allowlists). Only the suite's offline-worker knobs are appended afterwards
+// — they are not product variables and must never weaken the production
+// filter.
+const { buildWorkflowEnvironment } = require(path.join(repository, "electron", "workflow-environment.js"));
+function step2Env(workspace, worker) {
+    return {
+        ...buildWorkflowEnvironment("step2-full", process.env, {
+            PATH: process.env.PATH,
+            MMF_HTTP_ELECTRON: worker,
+            MMF_EMIT_PROGRESS: "1",
+            MMF_STL_FILE_DELAY_SEC: "0",
+            MMF_IMAGE_DELAY_SEC: "0",
+            MMF_MIN_FREE_SPACE_GB: "0",
+            MMF_ARCHIVE_MODE: "0",
+            MMF_CHECK_UPDATES: "0"
+        }, process.platform),
+        HOME: workspace,
+        MMF_WHOLE_MODEL_ROUTE: "0",
+        MMF_DISK_MARGIN_MB_PER_FILE: "0",
+        MMF_DISK_MARGIN_MB_MODEL: "0"
+    };
+}
 
 function writeMetadata(workspace, id, name, creator) {
     const items = [{ filename: `${name}-main.stl`, size: 4, download_url: `https://www.myminifactory.com/download/${id}?downloadfile=${name}-main.stl` }];
@@ -98,12 +114,7 @@ test("models from multiple creators are grouped by their metadata creator", {
     writeMetadata(workspace, 101, "Alpha One", { id: 9, name: "Northern Miniatures" });
     writeMetadata(workspace, 202, "Beta Two", { id: 10, name: "Southern Forge" });
     const calls = path.join(workspace, "calls");
-    const env = {
-        ...FIXTURE_ENV,
-        HOME: workspace,
-        MMF_HTTP_ELECTRON: offlineStep2Worker(workspace, calls),
-        MMF_IMAGE_DELAY_SEC: "0"
-    };
+    const env = step2Env(workspace, offlineStep2Worker(workspace, calls));
     const run = bash([step2], { cwd: workspace, env, input: "PHPSESSID=fixture-php; cf_clearance=fixture-edge\n" });
     assert.equal(run.status, 0, run.stderr + run.stdout);
 
@@ -125,7 +136,7 @@ test("identically named models from different creators live in separate creator 
     writeMetadata(workspace, 301, "Cool Model", { id: 9, name: "Northern Miniatures" });
     writeMetadata(workspace, 302, "Cool Model", { id: 10, name: "Southern Forge" });
     const calls = path.join(workspace, "calls");
-    const env = { ...FIXTURE_ENV, HOME: workspace, MMF_HTTP_ELECTRON: offlineStep2Worker(workspace, calls) };
+    const env = step2Env(workspace, offlineStep2Worker(workspace, calls));
     const run = bash([step2], { cwd: workspace, env, input: "PHPSESSID=fixture-php; cf_clearance=fixture-edge\n" });
     assert.equal(run.status, 0, run.stderr + run.stdout);
     assert.equal(fs.existsSync(path.join(workspace, "Northern Miniatures", "Cool Model", "STL", "Cool_Model.zip")), true, run.stdout);
@@ -142,7 +153,7 @@ test("same-name models within one creator are disambiguated by model id", {
     writeMetadata(workspace, 401, "Cool Model", { id: 9, name: "Northern Miniatures" });
     writeMetadata(workspace, 402, "Cool Model", { id: 9, name: "Northern Miniatures" });
     const calls = path.join(workspace, "calls");
-    const env = { ...FIXTURE_ENV, HOME: workspace, MMF_HTTP_ELECTRON: offlineStep2Worker(workspace, calls) };
+    const env = step2Env(workspace, offlineStep2Worker(workspace, calls));
     const run = bash([step2], { cwd: workspace, env, input: "PHPSESSID=fixture-php; cf_clearance=fixture-edge\n" });
     assert.equal(run.status, 0, run.stderr + run.stdout);
     assert.equal(fs.existsSync(path.join(workspace, "Northern Miniatures", "Cool Model", "STL", "Cool_Model.zip")), true);
@@ -191,7 +202,7 @@ test("migration moves flat archives into the hierarchical layout without transfe
 
     // A zero-transfer rerun of Step 2 recognizes the migrated models.
     const calls = path.join(workspace, "calls");
-    const env = { ...FIXTURE_ENV, HOME: workspace, MMF_HTTP_ELECTRON: offlineStep2Worker(workspace, calls) };
+    const env = step2Env(workspace, offlineStep2Worker(workspace, calls));
     // Migrated metadata is in _metadata now; the run sees complete
     // models with their archives and transfers nothing.
     const rerun = bash([step2], { cwd: workspace, env, input: "PHPSESSID=fixture-php; cf_clearance=fixture-edge\n" });
@@ -253,7 +264,7 @@ test("a missing archive under the new layout is re-downloaded without touching e
     const workspace = scratch(t, "recovery");
     writeMetadata(workspace, 901, "Cool Model", { id: 9, name: "Northern Miniatures" });
     const calls = path.join(workspace, "calls");
-    const env = { ...FIXTURE_ENV, HOME: workspace, MMF_HTTP_ELECTRON: offlineStep2Worker(workspace, calls) };
+    const env = step2Env(workspace, offlineStep2Worker(workspace, calls));
     const input = "PHPSESSID=fixture-php; cf_clearance=fixture-edge\n";
     const first = bash([step2], { cwd: workspace, env, input });
     assert.equal(first.status, 0, first.stderr + first.stdout);
@@ -330,7 +341,7 @@ test("the malformed alpha.28 models/ tree is repaired into the workspace root wi
     // zip is unavailable because Step 2 correctly re-downloads invalid ones.
     if (!zipAvailable) return;
     const calls = path.join(workspace, "calls");
-    const runEnv = { ...FIXTURE_ENV, HOME: workspace, MMF_HTTP_ELECTRON: offlineStep2Worker(workspace, calls) };
+    const runEnv = step2Env(workspace, offlineStep2Worker(workspace, calls));
     fs.writeFileSync(path.join(workspace, "_metadata", "model_501.json"), JSON.stringify({
         id: 501, name: "Cool Model", is_bought: true, creator: { id: 9, name: "Northern Miniatures" },
         files: { items: [{ filename: "Cool Model-main.stl", size: 4, download_url: `https://www.myminifactory.com/download/501?downloadfile=Cool%20Model-main.stl` }] }
@@ -350,7 +361,7 @@ test("a workspace named models is used directly as the archive root", (t) => {
     fs.mkdirSync(workspace, { recursive: true });
     writeMetadata(workspace, 601, "Cool Model", { id: 9, name: "Northern Miniatures" });
     const calls = path.join(workspace, "calls");
-    const env = { ...FIXTURE_ENV, HOME: workspace, MMF_HTTP_ELECTRON: offlineStep2Worker(workspace, calls) };
+    const env = step2Env(workspace, offlineStep2Worker(workspace, calls));
     const run = bash([step2], { cwd: workspace, env, input: "PHPSESSID=fixture-php; cf_clearance=fixture-edge\n" });
     assert.equal(run.status, 0, run.stderr + run.stdout);
     assert.equal(fs.existsSync(path.join(workspace, "Northern Miniatures", "Cool Model", "STL", "Cool_Model.zip")), true, run.stdout);
@@ -392,7 +403,7 @@ test("real-world MMF creator shapes resolve: flat catalog fields and creator ind
     }));
 
     const calls = path.join(workspace, "calls");
-    const env = { ...FIXTURE_ENV, HOME: workspace, MMF_HTTP_ELECTRON: offlineStep2Worker(workspace, calls) };
+    const env = step2Env(workspace, offlineStep2Worker(workspace, calls));
     const run = bash([step2], { cwd: workspace, env, input: "PHPSESSID=fixture-php; cf_clearance=fixture-edge\n" });
     assert.equal(run.status, 0, run.stderr + run.stdout);
     assert.equal(fs.existsSync(path.join(workspace, "Stack KS", "Flat Named", "STL", "Flat_Named.zip")), true, run.stdout);
