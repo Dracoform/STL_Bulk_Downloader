@@ -194,10 +194,14 @@ function browseSelectAndLoad() {
             if (!switched) throw new Error("button retained the loading state across a creator switch");
             out.filterAfterSwitch = document.getElementById("creatorIdFilterInput").value;
             button.click();
+            // The second retrieval starts asynchronously (a confirmation round
+            // trip precedes it, since the model list is already populated), so
+            // wait for the RETRIEVAL RESULT before reading the status.
+            const secondLoaded = await waitFor(() => status().includes("Loaded 1 ID") ? status() : null, 12000);
+            if (!secondLoaded) throw new Error("second retrieval never reported its result; status=" + status());
+            out.statusAfterSecondLoad = status();
             const restoredAgain = await waitFor(() => button.textContent === "Load Creator Models" && !button.disabled ? button : null, 10000);
             if (!restoredAgain) throw new Error("button stuck in loading state after the second retrieval; status=" + status());
-            out.statusAfterSecondLoad = status();
-            await waitFor(() => status().includes("Loaded 1 ID"));
             out.modelRowsAfterSwitch = document.getElementById("modelIdList").children.length;
             return out;
         })()

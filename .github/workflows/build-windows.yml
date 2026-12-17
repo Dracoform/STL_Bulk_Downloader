@@ -35,7 +35,11 @@ jobs:
           # verification), so install it before running them.
           if ! command -v jq >/dev/null 2>&1; then
             choco install jq -y --no-progress
-            echo "C:\ProgramData\chocolatey\bin" >> "$GITHUB_PATH"
+            # GITHUB_PATH only affects LATER steps; this same step continues
+            # running with the old PATH, so extend it here explicitly —
+            # otherwise every native jq/zip/unzip suite silently self-skips
+            # on the platform that ships the app.
+            export PATH="/c/ProgramData/chocolatey/bin:$PATH"
           fi
           # All suites run on Windows. POSIX-only tests skip themselves via
           # node:test skip metadata (visible as skipped in the TAP output,
