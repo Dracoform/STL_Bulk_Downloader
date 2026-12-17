@@ -306,7 +306,8 @@ test("interrupted update: SIGTERM mid-transfer keeps the archive intact; the re-
     while (Date.now() < deadline && readCalls(fixture.calls).length === 0) {
         await new Promise((r) => setTimeout(r, 100));
     }
-    assert.notEqual(readCalls(fixture.calls).length, 0, "the interrupted update must have started its transfer");
+    assert.notEqual(readCalls(fixture.calls).length, 0,
+        `the interrupted update must have started its transfer (run1 output tail:\n${stdout.slice(-1200) || "(no stdout captured)"}\nstderr: ${run1err.slice(-800) || "(none)"})`);
     await new Promise((r) => setTimeout(r, 1500));
     child.kill("SIGTERM");
     const code = await new Promise((r) => child.on("close", (c) => r(c)));
