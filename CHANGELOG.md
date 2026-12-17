@@ -1,6 +1,35 @@
 # Changelog
 
+## [2.1.0-alpha.31] — 2026-12-17
+
+> **Prerelease.** Windows development build for manual testing; the renderer
+> interaction flow is verified by the new real-Electron CI gate but awaits
+> one live GUI confirmation.
+
+### Fixed
+
+- **"Loading the creator index failed: require is not defined."** The
+  loading-state controller is now exposed as `window.MmfLoadButtonState`
+  (IIFE + guarded module.exports, mirroring `gui/creator-selection.js`) and
+  loaded before `app.js` in `gui/index.html`; no CommonJS `require` remains
+  in any renderer script. Controller, generation guards and guaranteed
+  cleanup unchanged.
+
+### Added
+
+- **Mandatory renderer interaction CI gate** (`_tools/test_renderer_interaction.js`
+  + `_tools/renderer-interaction-main.js`): real Electron with the
+  production sandboxed preload drives creator browsing, selection, model
+  loading, repeated switching and failed retrieval, asserting the model list
+  populates and the Load Models button is always restored — and that the
+  renderer sandbox has no Node integration.
+- **Windows CI runs the native suites for real now**: the PATH/choco install
+  gap and the tool-availability check are fixed so the archive-layout and
+  asset-association suites execute (and pass) on the shipping platform
+  instead of silently skipping.
+
 ## [2.1.0-alpha.30] — 2026-12-17
+
 
 > **Prerelease.** Windows development build for manual testing; the model
 > 93540 download fix is live-unverified pending one real download run.
