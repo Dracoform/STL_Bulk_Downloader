@@ -1,5 +1,25 @@
 # Changelog
 
+## [2.1.0-alpha.34] — 2026-12-18
+
+> **Prerelease.** Windows development build for manual testing; the
+> creator-ZIP update path is covered by seven new end-to-end tests but awaits
+> one live GUI confirmation.
+
+### Fixed
+
+- **Update checking covers every storage layout** (alpha.33 live
+  regression): models delivered entirely as preserved creator ZIPs no longer
+  bypass the checker. Creator ZIPs are updated file-level byte for byte
+  (previous version in `_versions`, never repacked); mixed STL + creator ZIP
+  collections update each asset in its own storage; legacy flat layouts
+  resolve through the existing lookup. Failed updates roll back applied file
+  changes.
+- **Every eligible model is accounted for**: plan-unavailable models get
+  their own `Models NOT checked (update plan unavailable)` counter.
+- **Step 1's refresh announcement is batch-specific** (reports the models
+  of this run and the workspace total separately).
+
 ## [2.1.0-alpha.33] — 2026-12-17
 
 > **Prerelease.** Windows development build for manual testing; the
