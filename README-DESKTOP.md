@@ -1,4 +1,4 @@
-# Bulk Downloader (Desktop v2.0.5)
+# Bulk Downloader (Desktop v2.1.0-beta.1)
 
 Desktop app (Electron) + Bash/PowerShell scripts to bulk-download **your** MyMiniFactory library.
 
