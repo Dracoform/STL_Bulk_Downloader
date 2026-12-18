@@ -13,7 +13,8 @@
     "pack": "npm run icons:generate && electron-builder --dir",
     "dist": "npm run icons:generate && electron-builder",
     "dist:win": "npm run icons:generate && npm run vendor:zip && electron-builder --win nsis",
-    "dist:mac": "npm run icons:generate && electron-builder --mac dmg zip"
+    "dist:mac": "npm run icons:generate && electron-builder --mac dmg zip",
+    "dist:linux": "npm run icons:generate && electron-builder --linux AppImage deb"
   },
   "build": {
     "appId": "com.mmfbulkdownloader.app",
@@ -79,6 +80,25 @@
           "arch": [
             "x64",
             "arm64"
+          ]
+        }
+      ]
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "Utility",
+      "maintainer": "Bulk Downloader Maintainers <bulk-downloader@users.noreply.github.com>",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
           ]
         }
       ]

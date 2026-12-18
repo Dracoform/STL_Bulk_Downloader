@@ -1,0 +1,146 @@
+name: Build Linux Artifacts
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install system dependencies (jq, zip, unzip, Xvfb)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y jq zip unzip xvfb
+
+      - name: Run unit regression tests under Xvfb (real Electron startup)
+        # test_main_startup.js skips itself on a displayless host; running the
+        # whole suite under Xvfb guarantees it ACTUALLY launches the production
+        # main process instead of silently skipping. A displayless skip is never
+        # counted as successful GUI runtime validation.
+        run: |
+          set -e
+          xvfb-run --auto-servernum bash -c '
+            for t in _tools/test_*.js; do
+              echo "::group::node $t"
+              node "$t"
+              echo "::endgroup::"
+            done
+          '
+
+      - name: Run shell-based regression tests
+        run: |
+          set -e
+          bash _tools/test_filename_sanitising.sh
+          bash _tools/test_preserve_declared_zips.sh
+          bash _tools/test_description_formatting.sh
+
+      - name: Real Electron preload + IPC runtime smokes under Xvfb (mandatory gate)
+        # Dedicated sandboxed-preload and cold-start smokes that the test_*.js
+        # glob does not cover. These validate the production preload in a real
+        # sandboxed renderer, not just module-level logic.
+        run: |
+          set -e
+          xvfb-run --auto-servernum node _tools/smoke_electron_runtime.js
+          xvfb-run --auto-servernum node _tools/smoke_preload_runtime.js
+
+      - name: Build Linux packages (AppImage + deb, unsigned)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npm run dist:linux -- --publish never
+
+      - name: Startup smoke of the packaged application under Xvfb (mandatory gate)
+        # APPIMAGE_EXTRACT_AND_RUN avoids needing FUSE on the runner: the AppImage
+        # extracts itself to a temp dir and runs. Mirrors the Windows packaged
+        # startup smoke so a broken package cannot pass silently.
+        run: |
+          set -e
+          appimage="$(ls dist/*.AppImage 2>/dev/null | head -1 || true)"
+          if [[ -z "$appimage" ]]; then
+            echo "FAIL: no AppImage produced in dist/"
+            ls dist || true
+            exit 1
+          fi
+          chmod +x "$appimage"
+          report="$RUNNER_TEMP/startup-smoke-report.json"
+          rm -f "$report"
+          APPIMAGE_EXTRACT_AND_RUN=1 \
+            MMF_MAIN_STARTUP_SMOKE=1 \
+            MMF_STARTUP_SMOKE_REPORT="$report" \
+            MMF_SMOKE_PROFILE="$RUNNER_TEMP/startup-smoke-profile" \
+            xvfb-run --auto-servernum "$appimage" --disable-gpu &
+          app_pid=$!
+          for _ in $(seq 1 60); do
+            [[ -f "$report" ]] && break
+            sleep 1
+          done
+          if [[ ! -f "$report" ]]; then
+            echo "FAIL: the packaged application produced no startup smoke report"
+            kill "$app_pid" 2>/dev/null || true
+            exit 1
+          fi
+          node -e '
+            const report = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            if (!report.ready) { console.error("FAIL: the packaged application did not reach its main window:", JSON.stringify(report)); process.exit(1); }
+            if (report.uncaughtException) { console.error("FAIL: uncaught exception during packaged startup:", report.uncaughtException); process.exit(1); }
+            if (report.unhandledRejection) { console.error("FAIL: unhandled rejection during packaged startup:", report.unhandledRejection); process.exit(1); }
+            if (report.rendererError) { console.error("FAIL: main window failed to load:", report.rendererError); process.exit(1); }
+            console.log("Packaged Linux application startup smoke passed: main window reached, no uncaught exceptions.");
+          ' "$report"
+          kill "$app_pid" 2>/dev/null || true
+
+      - name: Generate SHA-256 checksums
+        run: |
+          set -e
+          files=$(find dist -maxdepth 1 -type f \( -name '*.AppImage' -o -name '*.deb' \) | sort)
+          if [[ -z "$files" ]]; then echo "No installer produced in dist/"; exit 1; fi
+          : > dist/SHA256SUMS.txt
+          for f in $files; do
+            sha256sum "$f" >> dist/SHA256SUMS.txt
+          done
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-dist
+          path: |
+            dist/*.AppImage
+            dist/*.deb
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish prerelease (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          VERSION="${TAG#v}"
+          NOTES="docs/RELEASE_NOTES_${VERSION}.md"
+          if [ ! -f "$NOTES" ]; then
+            echo "Release notes file $NOTES missing" >&2
+            exit 1
+          fi
+          gh release create "$TAG" \
+            --title "Bulk Downloader ${TAG} (Linux development prerelease)" \
+            --notes-file "$NOTES" \
+            --prerelease \
+            dist/*.AppImage dist/*.deb dist/SHA256SUMS.txt
