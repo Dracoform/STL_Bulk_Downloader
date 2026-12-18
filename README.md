@@ -5,7 +5,17 @@ https://gist.github.com/deliriyum/d353b9528e970e242b1915bb51da2a61
 
 This app downloads files you own from MyMiniFactory. It is not a scraper — it uses authenticated API calls and only accesses models in your library or creations.
 
-**Download:** https://github.com/Dracoform/STL_Bulk_Downloader/releases (v2.1.0-beta.1)
+**Download:** https://github.com/Dracoform/STL_Bulk_Downloader/releases (v2.1.0-beta.2)
+
+## Release scope
+
+| Platform | Status | Distribution |
+|----------|--------|--------------|
+| **Windows x64** | ✅ Supported & validated | Installer published as prerelease |
+| **macOS** | ⚠️ Experimental, not validated | Not distributed in this beta |
+| **Docker/Linux** | 📋 Planned future development | Not available yet |
+
+This release focuses on Windows platform validation. macOS support was previously deferred and is outside the acceptance criteria for v2.1.0-beta.2. Docker/Linux packaging is planned for future releases.
 
 ## Major improvements since the original fork
 
@@ -48,9 +58,9 @@ This app downloads files you own from MyMiniFactory. It is not a scraper — it 
 17. If you chose a batch size, download the following batch with **Download next batch**
 18. **"Run log"** shows the detailed output if you need to see what's happening
 
-## macOS installation
+## macOS (experimental — not validated in this beta)
 
-Also available: [MMF Downloader](https://github.com/Dracoform/MMF_Downloader) (originals backup workflow with JSON receipts and integrity verification)
+macOS support is **experimental and not validated** for v2.1.0-beta.2. The originals download workflow is implemented but has not passed CI validation on macOS runners. For reliable macOS usage, use the standalone [MMF Downloader](https://github.com/Dracoform/MMF_Downloader) (originals backup workflow with JSON receipts and integrity verification).
 
 ---
 
@@ -59,7 +69,7 @@ Also available: [MMF Downloader](https://github.com/Dracoform/MMF_Downloader) (o
 Standalone workflow scripts require Node.js 18 or later for HTTPS requests and jq for metadata validation. The packaged desktop uses its bundled runtime. For standalone metadata and download commands, redirect standard input from a private file containing one cookie header value. Keep that file outside the repository and library and protect it with owner-only permissions (or the equivalent Windows ACL). Downloads use direct HTTPS and only follow supported MyMiniFactory routes. An unsupported destination stops the workflow with an incomplete result.
 
 - [README-DESKTOP.md](README-DESKTOP.md) — output layout, pacing, environment variables
-- [CHANGELOG.md](CHANGELOG.md) — release notes (v2.1.0-beta.1 and earlier)
+- [CHANGELOG.md](CHANGELOG.md) — release notes (v2.1.0-beta.2 and earlier)
 - [DESKTOP_EXE.md](DESKTOP_EXE.md) — building the installer
 - [_tools/MMF_DOWNLOADER_FINDINGS.md](_tools/MMF_DOWNLOADER_FINDINGS.md) — measured notes on the API, rate limiting, and archive conventions
 
