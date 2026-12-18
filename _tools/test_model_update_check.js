@@ -67,10 +67,17 @@ function metadata(files) {
 const URL_FOR = (name) => `https://www.myminifactory.com/download/${MODEL_ID}?downloadfile=${name}`;
 const payloadFor = (url) => `PAYLOAD[${url}]`;
 
-// Builds the fixture: archived metadata + fresh sidecar + a prebuilt valid
-// model archive with the given entries, exactly like a previously completed
-// Step-1 + Step-2 run (STL/<Model_Name>.zip in the hierarchical layout).
-function makeFixture(t, { archivedFiles, freshFiles }) {
+// Builds the fixture: archived metadata + fresh sidecar + the archived
+// assets exactly like a previously completed Step-1 + Step-2 run:
+//   - default: a generated combined archive STL/<Model_Name>.zip holding
+//     every non-zip asset;
+//   - creatorZipFiles: declared creator ZIPs are preserved as their OWN
+//     valid ZIP files in STL/ (never packed), optionally alongside the
+//     combined archive for mixed collections. Every zip-asset URL — archived
+//     and fresh — gets a prebuilt valid ZIP the offline worker can deliver,
+//     advertised to the worker through a manifest (a test knob appended
+//     after the production environment filter).
+function makeFixture(t, { archivedFiles, freshFiles, creatorZipFiles = false }) {
     const workspace = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "mmf-update-check-")));
     t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
 
@@ -83,17 +90,48 @@ function makeFixture(t, { archivedFiles, freshFiles }) {
     fs.mkdirSync(stlDir, { recursive: true });
     fs.writeFileSync(path.join(modelDir, `model_${MODEL_ID}.json`), JSON.stringify(metadata(archivedFiles)));
 
-    const archive = path.join(stlDir, `${MODEL_NAME.replace(/\s+/g, "_")}.zip`);
+    const zipBin = process.platform === "win32" ? path.join(REPO, "tools", "zip.exe") : "zip";
+    const isZipName = (name) => /\.zip$/i.test(name);
     const build = path.join(stlDir, ".build");
     fs.mkdirSync(build, { recursive: true });
-    const entries = archivedFiles.map((f) => f.filename);
-    const zipBin = process.platform === "win32" ? path.join(REPO, "tools", "zip.exe") : "zip";
-    for (const name of entries) {
-        fs.writeFileSync(path.join(build, name), payloadFor(URL_FOR(name)), { mode: 0o600 });
+
+    // One valid ZIP fixture per zip-asset URL (archived and fresh alike), so
+    // a download of a revised or added creator ZIP delivers a valid archive.
+    const manifest = {};
+    let zipFixtureIndex = 0;
+    const buildZipFixture = (url) => {
+        if (manifest[url]) return;
+        const fixturePath = path.join(workspace, ".zipfixtures", `payload-${zipFixtureIndex++}.zip`);
+        fs.mkdirSync(path.dirname(fixturePath), { recursive: true });
+        fs.writeFileSync(path.join(build, "payload.bin"), payloadFor(url), { mode: 0o600 });
+        const built = spawnSync(zipBin, ["-j", "-q", fixturePath, "payload.bin"], { cwd: build, encoding: "utf8", env: { ...process.env, PATH: TEST_PATH } });
+        assert.equal(built.status, 0, `zip fixture build failed for ${url}: ${built.stderr}`);
+        manifest[url] = fixturePath;
+    };
+
+    if (creatorZipFiles) {
+        for (const f of [...archivedFiles, ...freshFiles]) {
+            if (isZipName(f.filename)) buildZipFixture(f.download_url !== undefined ? f.download_url : f.url);
+        }
+        for (const f of archivedFiles) {
+            if (!isZipName(f.filename)) continue;
+            const name = f.filename;
+            const src = manifest[f.download_url !== undefined ? f.download_url : f.url];
+            fs.copyFileSync(src, path.join(stlDir, name));
+        }
     }
-    const built = spawnSync(zipBin, ["-j", "-q", archive, ...entries], { cwd: build, encoding: "utf8", env: { ...process.env, PATH: TEST_PATH } });
-    assert.equal(built.status, 0, `fixture archive build failed: ${built.stderr}`);
+    const archive = path.join(stlDir, `${MODEL_NAME.replace(/\s+/g, "_")}.zip`);
+    const entries = archivedFiles.filter((f) => !isZipName(f.filename)).map((f) => f.filename);
+    if (entries.length > 0 || !creatorZipFiles) {
+        for (const name of entries) {
+            fs.writeFileSync(path.join(build, name), payloadFor(URL_FOR(name)), { mode: 0o600 });
+        }
+        const built = spawnSync(zipBin, ["-j", "-q", archive, ...entries], { cwd: build, encoding: "utf8", env: { ...process.env, PATH: TEST_PATH } });
+        assert.equal(built.status, 0, `fixture archive build failed: ${built.stderr}`);
+    }
     fs.rmSync(build, { recursive: true, force: true });
+    const manifestPath = path.join(workspace, "payload-manifest.json");
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest));
 
     // Offline worker: serves each route a deterministic payload, records
     // every requested route, and honours the suite's failure/slow controls.
@@ -103,6 +141,7 @@ function makeFixture(t, { archivedFiles, freshFiles }) {
 const fs = require("node:fs");
 const failUrls = (process.env.MMF_TEST_FAIL_URLS || "").split(",").filter(Boolean);
 const slowUrls = (process.env.MMF_TEST_SLOW_URLS || "").split(",").filter(Boolean);
+const manifest = process.env.MMF_TEST_MANIFEST ? JSON.parse(fs.readFileSync(process.env.MMF_TEST_MANIFEST, "utf8")) : {};
 const input = fs.readFileSync(0, "utf8");
 const [url, cookie] = input.split("\\0");
 if (!/^https:\\/\\/www\\.myminifactory\\.com\\/download\\//.test(url)) process.exit(90);
@@ -110,11 +149,12 @@ if (!/^PHPSESSID=fixture-php; cf_clearance=fixture-edge/.test(cookie || "")) pro
 fs.appendFileSync(process.env.MMF_TEST_CALLS, url + "\\n", { mode: 0o600 });
 if (failUrls.includes(url)) { fs.writeFileSync(process.argv[4], "HTTP 500 INTERNAL ERROR"); process.exit(1); }
 if (slowUrls.includes(url)) { fs.writeFileSync(process.argv[4], ${JSON.stringify("PAYLOAD[SLOW]")}); require("node:child_process").execSync(process.env.MMF_TEST_SLEEP_CMD || "sleep 5"); }
-fs.writeFileSync(process.argv[4], "PAYLOAD[" + url + "]", { mode: 0o600 });
+if (manifest[url]) { fs.copyFileSync(manifest[url], process.argv[4]); }
+else { fs.writeFileSync(process.argv[4], "PAYLOAD[" + url + "]", { mode: 0o600 }); }
 console.log("200");
 `, { mode: 0o700 });
 
-    return { workspace, modelDir, stlDir, archive, calls, worker };
+    return { workspace, modelDir, stlDir, archive, calls, worker, manifest: manifestPath };
 }
 
 const { buildWorkflowEnvironment } = require(path.join(REPO, "electron", "workflow-environment.js"));
@@ -148,13 +188,15 @@ function step2Configured(fixture, { checkUpdates = "1" } = {}) {
 // Not product variables: offline-worker controls and debug-only pipeline
 // overrides the GUI never configures.
 function step2TestControls(fixture) {
-    return {
+    const controls = {
         HOME: fixture.workspace,
         MMF_WHOLE_MODEL_ROUTE: "0",
         MMF_DISK_MARGIN_MB_PER_FILE: "0",
         MMF_DISK_MARGIN_MB_MODEL: "0",
         MMF_TEST_CALLS: fixture.calls
     };
+    if (fixture.manifest) controls.MMF_TEST_MANIFEST = fixture.manifest;
+    return controls;
 }
 
 function runStep2(fixture, extraEnv = {}) {
@@ -412,4 +454,148 @@ test("zero-transfer subsequent run: after a committed update the same fresh meta
     assert.equal(Buffer.compare(archiveAfterFirst, fs.readFileSync(fixture.archive)), 0, "the archive must not be rewritten");
     assert.equal(versionsSnapshots(fixture).length, versionsAfterFirst, "no new version snapshot for an unchanged model");
     assert.match(second.stdout, /unchanged: 1/);
+});
+
+// ---------------------------------------------------------------------------
+// Creator-ZIP storage layouts: individually preserved creator ZIPs (no
+// combined archive), mixed STL + creator ZIP collections, and legacy flat
+// layouts. Creator ZIPs are updated file-level, byte for byte — never
+// repacked — and every replaced version lands in _versions.
+// ---------------------------------------------------------------------------
+
+const ZIP_FILES = [
+    { id: 11, filename: "packa.zip", created_at: "2024-01-01T00:00:00Z", size: 1, url: URL_FOR("packa.zip") },
+    { id: 12, filename: "packb.zip", created_at: "2024-01-01T00:00:00Z", size: 1, url: URL_FOR("packb.zip") }
+];
+const ZIP_UNZIP = () => (process.platform === "win32" ? path.join(REPO, "tools", "unzip.exe") : "unzip");
+function creatorZipText(fixture, name) {
+    const out = unzip(ZIP_UNZIP(), ["-p", path.join(fixture.stlDir, name), "payload.bin"]);
+    assert.equal(out.status, 0, `creator zip ${name} missing or invalid: ${out.stderr}`);
+    return out.stdout;
+}
+
+test("unchanged creator-ZIP model: zero transfers, files untouched, no versions", (t) => {
+    const jqReady = bash(["-c", "command -v jq"]).status === 0;
+    if (!jqReady) t.skip("requires native jq");
+    const fixture = makeFixture(t, { archivedFiles: ZIP_FILES, freshFiles: ZIP_FILES, creatorZipFiles: true });
+    const beforeA = fs.readFileSync(path.join(fixture.stlDir, "packa.zip"));
+    const beforeB = fs.readFileSync(path.join(fixture.stlDir, "packb.zip"));
+
+    const run = runStep2(fixture);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.doesNotMatch(run.stdout, /\[SKIP\] Model assets already archived/, "the update check must handle the model — no legacy skip");
+    assert.deepEqual(readCalls(fixture.calls), [], "an unchanged creator-ZIP model must not transfer anything");
+    assert.equal(Buffer.compare(beforeA, fs.readFileSync(path.join(fixture.stlDir, "packa.zip"))), 0);
+    assert.equal(Buffer.compare(beforeB, fs.readFileSync(path.join(fixture.stlDir, "packb.zip"))), 0);
+    assert.match(run.stdout, /Models checked: 1 \(unchanged: 1, updated: 0, failed: 0\)/);
+    assert.equal(versionsSnapshots(fixture).length, 0, "nothing was replaced, so no version snapshot");
+});
+
+test("revised creator ZIP: only that ZIP transfers, replaced byte for byte, previous version in _versions", (t) => {
+    const jqReady = bash(["-c", "command -v jq"]).status === 0;
+    if (!jqReady) t.skip("requires native jq");
+    const freshFiles = [
+        item({ ...ZIP_FILES[0], size: 999, created_at: "2026-06-06T06:06:06Z", url: URL_FOR("packa-revised.zip") }),
+        ZIP_FILES[1]
+    ];
+    const fixture = makeFixture(t, { archivedFiles: ZIP_FILES, freshFiles, creatorZipFiles: true });
+    const beforeB = fs.readFileSync(path.join(fixture.stlDir, "packb.zip"));
+
+    const run = runStep2(fixture);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.deepEqual(readCalls(fixture.calls), [URL_FOR("packa-revised.zip")], "only the revised creator ZIP may transfer");
+    assert.match(creatorZipText(fixture, "packa.zip"), /PAYLOAD\[.*packa-revised/, "the ZIP is replaced whole with the new payload");
+    assert.equal(Buffer.compare(beforeB, fs.readFileSync(path.join(fixture.stlDir, "packb.zip"))), 0, "the untouched creator ZIP keeps its exact bytes");
+    assert.equal(versionsSnapshots(fixture).length, 1, "the previous creator ZIP version is preserved in _versions");
+    assert.match(run.stdout, /Revised assets: 1/);
+});
+
+test("added creator ZIP: downloaded as its own file beside the existing ones", (t) => {
+    const jqReady = bash(["-c", "command -v jq"]).status === 0;
+    if (!jqReady) t.skip("requires native jq");
+    const freshFiles = [...ZIP_FILES, { id: 13, filename: "packc.zip", created_at: "2026-01-01T00:00:00Z", size: 1, url: URL_FOR("packc.zip") }];
+    const fixture = makeFixture(t, { archivedFiles: ZIP_FILES, freshFiles, creatorZipFiles: true });
+
+    const run = runStep2(fixture);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.deepEqual(readCalls(fixture.calls), [URL_FOR("packc.zip")]);
+    assert.match(creatorZipText(fixture, "packc.zip"), /PAYLOAD\[.*packc/);
+    assert.equal(fs.existsSync(path.join(fixture.stlDir, "packa.zip")), true);
+    assert.equal(versionsSnapshots(fixture).length, 0, "an added ZIP replaces nothing");
+    assert.match(run.stdout, /New assets: 1/);
+});
+
+test("removed creator ZIP: kept on disk, reported, no transfer", (t) => {
+    const jqReady = bash(["-c", "command -v jq"]).status === 0;
+    if (!jqReady) t.skip("requires native jq");
+    const fixture = makeFixture(t, { archivedFiles: ZIP_FILES, freshFiles: [ZIP_FILES[0]], creatorZipFiles: true });
+
+    const run = runStep2(fixture);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.deepEqual(readCalls(fixture.calls), [], "a removal alone never transfers");
+    assert.equal(fs.existsSync(path.join(fixture.stlDir, "packb.zip")), true, "a ZIP gone from the metadata is preserved");
+    assert.equal(versionsSnapshots(fixture).length, 0);
+    assert.match(run.stdout, /Assets removed from the remote metadata \(kept in your archive\): 1/);
+});
+
+test("renamed creator ZIP: old file replaced by the new name, previous version in _versions", (t) => {
+    const jqReady = bash(["-c", "command -v jq"]).status === 0;
+    if (!jqReady) t.skip("requires native jq");
+    const freshFiles = [
+        ZIP_FILES[0],
+        { id: 12, filename: "packb2.zip", created_at: "2024-01-01T00:00:00Z", size: 1, url: URL_FOR("packb2.zip") }
+    ];
+    const fixture = makeFixture(t, { archivedFiles: ZIP_FILES, freshFiles, creatorZipFiles: true });
+
+    const run = runStep2(fixture);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.deepEqual(readCalls(fixture.calls), [URL_FOR("packb2.zip")]);
+    assert.equal(fs.existsSync(path.join(fixture.stlDir, "packb.zip")), false, "the old-name file must not survive beside the renamed one");
+    assert.match(creatorZipText(fixture, "packb2.zip"), /PAYLOAD\[.*packb2/);
+    assert.equal(versionsSnapshots(fixture).length, 1);
+    assert.match(run.stdout, /Revised assets: 1/);
+});
+
+test("mixed collection: STL entry updated in the archive while the creator ZIP stays untouched", (t) => {
+    const jqReady = bash(["-c", "command -v jq"]).status === 0;
+    if (!jqReady) t.skip("requires native jq");
+    const archivedFiles = [UNCHANGED_FILES[0], ZIP_FILES[0]];
+    const freshFiles = [item({ ...UNCHANGED_FILES[0], size: 999, created_at: "2026-06-06T06:06:06Z" }), ZIP_FILES[0]];
+    const fixture = makeFixture(t, { archivedFiles, freshFiles, creatorZipFiles: true });
+    const zipBefore = fs.readFileSync(path.join(fixture.stlDir, "packa.zip"));
+
+    const run = runStep2(fixture);
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.deepEqual(readCalls(fixture.calls), [URL_FOR("a.stl")], "only the revised STL may transfer");
+    assert.equal(entryContent(fixture, "a.stl"), payloadFor(URL_FOR("a.stl")), "the archive entry is updated");
+    assert.equal(Buffer.compare(zipBefore, fs.readFileSync(path.join(fixture.stlDir, "packa.zip"))), 0, "the creator ZIP keeps its exact bytes");
+    assert.equal(versionsSnapshots(fixture).length, 1, "the previous archive version is preserved");
+    assert.match(run.stdout, /Revised assets: 1/);
+});
+
+function creatorZipPath(fixture, name) {
+    // After a failed update the model dir lives in .mmf_staging/<id> (the
+    // interrupted-resume state); read the creator ZIP wherever it is.
+    const final = path.join(fixture.stlDir, name);
+    if (fs.existsSync(final)) return final;
+    const staged = path.join(fixture.workspace, ".mmf_staging", String(MODEL_ID), "STL", name);
+    if (fs.existsSync(staged)) return staged;
+    return final;
+}
+
+test("failed creator-ZIP update: transfer failure leaves the previous ZIP intact", (t) => {
+    const jqReady = bash(["-c", "command -v jq"]).status === 0;
+    if (!jqReady) t.skip("requires native jq");
+    const freshFiles = [
+        item({ ...ZIP_FILES[0], size: 999, created_at: "2026-06-06T06:06:06Z", url: URL_FOR("packa-revised.zip") }),
+        ZIP_FILES[1]
+    ];
+    const fixture = makeFixture(t, { archivedFiles: ZIP_FILES, freshFiles, creatorZipFiles: true });
+    const zipBefore = fs.readFileSync(creatorZipPath(fixture, "packa.zip"));
+
+    const run = runStep2(fixture, { MMF_TEST_FAIL_URLS: URL_FOR("packa-revised.zip") });
+    assert.equal(run.status, 5, "a failed update is a partial completion (exit 5)");
+    assert.equal(Buffer.compare(zipBefore, fs.readFileSync(creatorZipPath(fixture, "packa.zip"))), 0, "the previous creator ZIP must stay intact");
+    assert.equal(versionsSnapshots(fixture).length, 0, "no version snapshot on a failed update");
+    assert.match(run.stdout, /Models checked: 1 \(unchanged: 0, updated: 0, failed: 1\)/);
 });

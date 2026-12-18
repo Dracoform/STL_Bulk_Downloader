@@ -443,15 +443,30 @@ cleanup_orphan_metadata_parts
 # Update check: the model ids that already have a DOWNLOADED archive (a model
 # directory holding its own model_<id>.json copy). Only those need a fresh
 # metadata side file — models without any archived assets follow the normal
-# first-download path.
+# first-download path. The announced count is BATCH-SPECIFIC: only archived
+# models that are actually part of THIS run (an id in model_ids.txt) are
+# refreshed, so the message never promises more than this run will do.
 if [[ "$METADATA_REFRESH" == "1" ]]; then
     REFRESH_CANDIDATES_FILE="$(mktemp "${TMPDIR:-/tmp}/mmf-refresh-candidates.XXXXXX")"
+    REFRESH_LIST_FILE="$(mktemp "${TMPDIR:-/tmp}/mmf-refresh-list.XXXXXX")"
     find "$DOWNLOAD_ROOT" -type f -name 'model_*.json' ! -path '*/_metadata/*' ! -name '*.part' ! -name '*.fresh.json' 2>/dev/null \
         | sed -n 's/.*model_\([0-9][0-9]*\)\.json$/\1/p' | sort -u > "$REFRESH_CANDIDATES_FILE"
-    REFRESHED_CANDIDATES=$(wc -l < "$REFRESH_CANDIDATES_FILE" | tr -d ' ')
-    echo -e "${BLUE}Update check enabled: refreshing metadata for ${REFRESHED_CANDIDATES} archived model(s) into .fresh side files (rate limited like normal metadata).${NC}"
+    # Intersect with the ids this run actually processes (model_ids.txt).
+    while IFS= read -r candidate_id; do
+        [[ -z "$candidate_id" ]] && continue
+        while IFS= read -r run_id; do
+            run_id="$(printf '%s' "$run_id" | tr -d '\r' | xargs)"
+            [[ "$run_id" =~ ^[0-9]+$ ]] || continue
+            [[ "$run_id" == "$candidate_id" ]] && { printf '%s\n' "$candidate_id" >> "$REFRESH_LIST_FILE"; break; }
+        done < "$MODEL_IDS_FILE"
+    done < "$REFRESH_CANDIDATES_FILE"
+    sort -u "$REFRESH_LIST_FILE" > "${REFRESH_LIST_FILE}.sorted" && mv "${REFRESH_LIST_FILE}.sorted" "$REFRESH_LIST_FILE"
+    REFRESHED_CANDIDATES=$(wc -l < "$REFRESH_LIST_FILE" | tr -d ' ')
+    TOTAL_ARCHIVED=$(wc -l < "$REFRESH_CANDIDATES_FILE" | tr -d ' ')
+    echo -e "${BLUE}Update check enabled: refreshing metadata for ${REFRESHED_CANDIDATES} archived model(s) of this batch (${TOTAL_ARCHIVED} archived in the workspace) into .fresh side files (rate limited like normal metadata).${NC}"
 else
     REFRESH_CANDIDATES_FILE=""
+    REFRESH_LIST_FILE=""
 fi
 
 # Fix Windows line endings if present (common issue)
@@ -538,7 +553,7 @@ while read -r id; do
                 echo "[MMF] Download incomplete: existing metadata could not be sanitized." >&2
                 exit 90
             fi
-            if [[ "$METADATA_REFRESH" == "1" ]] && [[ -n "$REFRESH_CANDIDATES_FILE" ]] && grep -qxF "$id" "$REFRESH_CANDIDATES_FILE" 2>/dev/null; then
+            if [[ "$METADATA_REFRESH" == "1" ]] && [[ -n "$REFRESH_LIST_FILE" ]] && grep -qxF "$id" "$REFRESH_LIST_FILE" 2>/dev/null; then
                 refresh_metadata_for_update "$id"
             fi
             emit_progress_event "{\"step\":\"metadata\",\"event\":\"item\",\"status\":\"skipped\",\"modelId\":\"$id\",\"current\":$current,\"total\":$total}"

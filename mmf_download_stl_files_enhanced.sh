@@ -1436,101 +1436,226 @@ commit_update_metadata() { # $1 fresh json path, $2 model_id
     return 0
 }
 
-# Applies a plan to one archive: entry-level updates on a staging copy,
-# integrity check, then _versions snapshot of the previous archive and the
-# final swap. On any failure the working archive is untouched.
-apply_model_update() { # $1 archive, $2 staged_dir, $3 plan_file, $4 model_id
-    local archive="$1" staged_dir="$2" plan_file="$3" model_id="$4"
-    local base versions_dir zip_exe staged_file new_entry old_entry
-    local action old_name new_name
+# Applies an update plan to one model's stored assets, dispatching per
+# storage class: preserved creator ZIPs are replaced file-level (byte for
+# byte, previous version snapshotted into _versions); every other asset is
+# updated as an entry of the generated combined archive (staging copy,
+# integrity check, _versions snapshot of the previous archive, swap). On any
+# failure every already-applied file change is rolled back and the working
+# state is untouched.
+apply_model_update() { # $1 model_dir, $2 archive_base, $3 staged_dir, $4 plan_file, $5 model_id
+    local model_dir="$1" archive_base="$2" staged_dir="$3" plan_file="$4" model_id="$5"
+    local base="" versions_dir="" zip_exe="" archive="" staging_archive="" rollback_dir="${staged_dir}/.rollback"
+    local action old_name new_name old_entry new_entry staged_file target_dir target old_file
+    local archive_updated=0 file_storage=0
+    local -a rollback_names=() rollback_paths=() new_targets=() pending_delete=() entry_snapshots=()
 
-    # The caller may hand over a RELATIVE archive path, but this function
-    # changes directory while adding entries — absolutize it first.
-    archive="$(cd "$(dirname "$archive")" && pwd -P)/$(basename "$archive")"
-    local staging_archive="${archive}.update.tmp"
-
+    # Storage resolution per asset class:
+    #   - declared creator ZIPs live as their OWN file (STL/ first, legacy
+    #     root second) and are replaced file-level, byte for byte — never
+    #     repacked or consolidated;
+    #   - every other asset lives as an ENTRY of the model's generated
+    #     combined archive and is updated entry-level in a staging copy.
+    # Either storage kind may be absent: an all-creator-ZIP model has no
+    # combined archive at all.
+    archive="$(find_existing_assets_archive "$model_dir" "$archive_base" || true)"
+    if [[ -n "$archive" ]]; then
+        archive="$(cd "$(dirname "$archive")" && pwd -P)/$(basename "$archive")"
+        versions_dir="$(dirname "$archive")/${UPDATE_VERSIONS_DIR_NAME}"
+        staging_archive="${archive}.update.tmp"
+        zip_exe="$(resolve_zip_executable 2>/dev/null)" || return 1
+        rm -f "$staging_archive"
+        if ! cp -p "$archive" "$staging_archive"; then
+            echo -e "  ${RED}[FAIL] Could not stage the archive copy for the update: ${archive##*/}${NC}"
+            UPDATE_OUTCOME="failed"
+            return 1
+        fi
+    else
+        if [[ -d "$model_dir/STL" ]]; then
+            versions_dir="${model_dir}/STL/${UPDATE_VERSIONS_DIR_NAME}"
+        else
+            versions_dir="${model_dir}/${UPDATE_VERSIONS_DIR_NAME}"
+        fi
+    fi
     base="${archive##*/}"
     base="${base%.zip}"
-    versions_dir="$(dirname "$archive")/${UPDATE_VERSIONS_DIR_NAME}"
-    zip_exe="$(resolve_zip_executable 2>/dev/null)" || return 1
-
-    rm -f "$staging_archive"
-    if ! cp -p "$archive" "$staging_archive"; then
-        echo -e "  ${RED}[FAIL] Could not stage the archive copy for the update: ${base}.zip${NC}"
+    rm -rf "$rollback_dir"
+    if ! mkdir -p "$rollback_dir"; then
+        echo -e "  ${RED}[FAIL] Could not create the rollback directory for the update${NC}"
+        UPDATE_OUTCOME="failed"
         return 1
     fi
 
-    # action<TAB>old raw filename<TAB>new raw filename per planned asset. The
-    # "-" placeholder keeps empty old filenames addressable: bash `read` with
-    # a non-whitespace IFS merges ADJACENT separators, which would otherwise
-    # shift every field after an empty one.
+    local apply_fail=0
     while IFS=$'\t' read -r action old_name new_name; do
         [[ -z "$action" || "$action" == "keep" ]] && continue
+        # The "-" placeholder keeps empty old filenames addressable: bash
+        # `read` with a non-whitespace IFS merges ADJACENT separators, which
+        # would shift every field after an empty one.
         [[ "$old_name" == "-" ]] && old_name=""
         [[ "$new_name" == "-" ]] && new_name=""
         old_entry="$(sanitize_filename "$old_name")"
-        new_entry="$(update_entry_name "$staging_archive" "$new_name" "$model_id" "$old_entry")"
+        new_entry="$(sanitize_filename "$new_name")"
         staged_file="${staged_dir}/${new_entry}"
         if [[ ! -f "$staged_file" ]]; then
             echo -e "  ${RED}[FAIL] Update plan references a payload that was not staged: ${new_entry}${NC}"
-            rm -f "$staging_archive"
-            UPDATE_OUTCOME="failed"
-            return 1
+            apply_fail=1
+            break
         fi
-        if [[ "$action" == "replace" || "$action" == "rename" ]]; then
-            if printf '%s\n' "$(list_archive_entry_names "$staging_archive" || true)" | grep -qxF -- "$old_entry"; then
-                if ! "$zip_exe" -q -d "$staging_archive" "$old_entry" >/dev/null 2>&1; then
-                    echo -e "  ${RED}[FAIL] Could not remove the previous entry ${old_entry} from the staging archive${NC}"
-                    rm -f "$staging_archive"
-                    return 1
+
+        file_storage=0
+        case "${new_entry,,}" in *.zip) file_storage=1 ;; esac
+        case "${old_entry,,}" in *.zip) file_storage=1 ;; esac
+
+        if [[ "$file_storage" == "1" ]]; then
+            # File-level storage: preserved creator ZIP.
+            old_file="$(find_model_asset_file "$model_dir" "$old_entry" 2>/dev/null || true)"
+            if [[ -d "$model_dir/STL" ]]; then target_dir="${model_dir}/STL"; else target_dir="$model_dir"; fi
+            target="${target_dir}/${new_entry}"
+            if [[ "$action" == "add" && -z "$old_file" && ! -f "$target" ]]; then
+                if ! mv -f "$staged_file" "$target"; then
+                    echo -e "  ${RED}[FAIL] Could not add ${new_entry} to the model folder${NC}"
+                    apply_fail=1
+                    break
+                fi
+                continue
+            fi
+            if [[ -z "$old_file" ]]; then
+                old_file="$target"
+            fi
+            # Rollback first, mutate second: the previous bytes survive an
+            # interruption of any later step.
+            if [[ -f "$old_file" ]] && ! cp -p "$old_file" "$rollback_dir/${old_entry}"; then
+                echo -e "  ${RED}[FAIL] Could not preserve the previous version of ${old_entry} for rollback${NC}"
+                apply_fail=1
+                break
+            fi
+            if ! mv -f "$staged_file" "$target"; then
+                echo -e "  ${RED}[FAIL] Could not replace ${old_entry} with ${new_entry}${NC}"
+                apply_fail=1
+                break
+            fi
+            rollback_names+=("$old_entry")
+            rollback_paths+=("$old_file")
+            new_targets+=("$target")
+            if [[ "$action" == "rename" && "$old_entry" != "$new_entry" && "$old_file" != "$target" && -f "$old_file" ]]; then
+                pending_delete+=("$old_file")
+            fi
+        else
+            # Entry-level storage inside the generated combined archive.
+            if [[ -z "$archive" ]]; then
+                echo -e "  ${RED}[FAIL] Model ${model_id}: asset ${new_entry} has no combined archive to update — unsupported storage layout.${NC}"
+                apply_fail=1
+                break
+            fi
+            local entry_name
+            entry_name="$(update_entry_name "$staging_archive" "$new_name" "$model_id" "$old_entry")"
+            staged_file="${staged_dir}/${entry_name}"
+            if [[ ! -f "$staged_file" ]]; then
+                echo -e "  ${RED}[FAIL] Update plan references a payload that was not staged: ${entry_name}${NC}"
+                apply_fail=1
+                break
+            fi
+            if [[ "$action" == "replace" || "$action" == "rename" ]]; then
+                if printf '%s\n' "$(list_archive_entry_names "$staging_archive" || true)" | grep -qxF -- "$old_entry"; then
+                    if ! "$zip_exe" -q -d "$staging_archive" "$old_entry" >/dev/null 2>&1; then
+                        echo -e "  ${RED}[FAIL] Could not remove the previous entry ${old_entry} from the staging archive${NC}"
+                        apply_fail=1
+                        break
+                    fi
                 fi
             fi
-        fi
-        if ! (cd "$staged_dir" && "$zip_exe" -q "$staging_archive" "$new_entry") >/dev/null 2>&1; then
-            echo -e "  ${RED}[FAIL] Could not add ${new_entry} to the staging archive${NC}"
-            rm -f "$staging_archive"
-            UPDATE_OUTCOME="failed"
-            return 1
-        fi
-        if ! validate_zip_integrity "$staging_archive"; then
-            echo -e "  ${RED}[FAIL] Update staging archive failed the integrity check (${ZIP_VALIDATE_REASON:-integrity check failed})${NC}"
-            rm -f "$staging_archive"
-            return 1
+            if ! (cd "$staged_dir" && "$zip_exe" -q "$staging_archive" "$entry_name") >/dev/null 2>&1; then
+                echo -e "  ${RED}[FAIL] Could not add ${entry_name} to the staging archive${NC}"
+                apply_fail=1
+                break
+            fi
+            if ! validate_zip_integrity "$staging_archive"; then
+                echo -e "  ${RED}[FAIL] Update staging archive failed the integrity check (${ZIP_VALIDATE_REASON:-integrity check failed})${NC}"
+                apply_fail=1
+                break
+            fi
+            archive_updated=1
         fi
     done < <($JQ_CMD -r '.assets[]? | select(.action != "keep") | [.action, ((.old_filename // "-")), ((.filename // "-"))] | @tsv' "$plan_file" 2>/dev/null)
 
-    # Everything validated: preserve the previous version, then swap.
-    local snapshot_target
+    if [[ "$apply_fail" == "1" ]]; then
+        # Roll every already-applied file replacement back so the failed
+        # update leaves the previous working state fully intact.
+        local i
+        for i in "${!new_targets[@]}"; do
+            rm -f "${new_targets[$i]}" 2>/dev/null || true
+        done
+        for i in "${!rollback_paths[@]}"; do
+            if [[ -f "${rollback_paths[$i]}" && -f "${rollback_dir}/${rollback_names[$i]}" ]]; then
+                rm -f "${rollback_paths[$i]}"
+                mv -f "${rollback_dir}/${rollback_names[$i]}" "${rollback_paths[$i]}" 2>/dev/null || \
+                    cp -p "${rollback_dir}/${rollback_names[$i]}" "${rollback_paths[$i]}" 2>/dev/null || true
+            fi
+        done
+        [[ -n "$staging_archive" ]] && rm -f "$staging_archive"
+        UPDATE_OUTCOME="failed"
+        return 1
+    fi
+
+    # All changes applied and validated: create the _versions artifacts for
+    # everything that replaced something, then commit.
     if ! mkdir -p "$versions_dir"; then
-        echo -e "  ${RED}[FAIL] Could not create the _versions directory for the previous archive version${NC}"
-        rm -f "$staging_archive"
+        echo -e "  ${RED}[FAIL] Could not create the _versions directory for the previous versions${NC}"
+        [[ -n "$staging_archive" ]] && rm -f "$staging_archive"
+        UPDATE_OUTCOME="failed"
         return 1
     fi
-    snapshot_target="${versions_dir}/${base}.$(date -u +%Y%m%dT%H%M%SZ).zip"
-    if ! cp -p "$archive" "$snapshot_target"; then
-        echo -e "  ${RED}[FAIL] Could not preserve the previous archive version in _versions${NC}"
-        rm -f "$staging_archive"
-        return 1
+    local ts i rollback_copy
+    ts="$(date -u +%Y%m%dT%H%M%SZ)"
+    for i in "${!rollback_names[@]}"; do
+        rollback_copy="${versions_dir}/${rollback_names[$i]%.zip}.${ts}.zip"
+        if ! mv -f "${rollback_dir}/${rollback_names[$i]}" "$rollback_copy"; then
+            echo -e "  ${RED}[FAIL] Could not preserve the previous version of ${rollback_names[$i]} in _versions${NC}"
+            [[ -n "$staging_archive" ]] && rm -f "$staging_archive"
+            UPDATE_OUTCOME="failed"
+            return 1
+        fi
+        UPDATE_LAST_SNAPSHOT="$rollback_copy"
+        update_versions_preserved=$((update_versions_preserved + 1))
+    done
+    for i in "${!pending_delete[@]}"; do
+        rm -f "${pending_delete[$i]}" 2>/dev/null || true
+    done
+    if [[ "$archive_updated" == "1" ]]; then
+        local snapshot_target="${versions_dir}/${base}.$(date -u +%Y%m%dT%H%M%SZ).zip"
+        if ! cp -p "$archive" "$snapshot_target"; then
+            echo -e "  ${RED}[FAIL] Could not preserve the previous archive version in _versions${NC}"
+            rm -f "$staging_archive"
+            UPDATE_OUTCOME="failed"
+            return 1
+        fi
+        if ! mv -f "$staging_archive" "$archive"; then
+            echo -e "  ${RED}[FAIL] Could not move the updated archive into place${NC}"
+            rm -f "$staging_archive"
+            UPDATE_OUTCOME="failed"
+            return 1
+        fi
+        UPDATE_LAST_SNAPSHOT="$snapshot_target"
     fi
-    if ! mv -f "$staging_archive" "$archive"; then
-        echo -e "  ${RED}[FAIL] Could not move the updated archive into place${NC}"
-        rm -f "$staging_archive"
-        return 1
-    fi
-    UPDATE_LAST_SNAPSHOT="$snapshot_target"
     return 0
 }
 
 # Per-model update check. Sets UPDATE_OUTCOME to:
 #   "unchanged"  — verified unchanged; fresh metadata committed, no transfers.
-#   "committed"  — planned changes downloaded, archive updated and metadata
-#                  committed.
-#   "failed"     — update aborted; the previous archive and metadata are
-#                  untouched and remain in the staging copy for the next run.
+#   "committed"  — planned changes downloaded, stored assets updated and
+#                  metadata committed.
+#   "failed"     — update aborted; the previous archive, creator ZIPs and
+#                  metadata are untouched and remain in the staging copy for
+#                  the next run.
 #   "unavailable" — the plan could not be computed; the caller falls back to
-#                  the legacy skip behaviour.
-run_model_update_check() { # $1 model_dir, $2 archived json, $3 model_id, $4 fresh json, $5 archive
-    local model_dir="$1" archived_json="$2" model_id="$3" fresh_json="$4" archive="$5"
+#                  the legacy skip behaviour and the model is counted as not
+#                  checked.
+# Works for every supported storage layout: the plan's storage dispatch in
+# apply_model_update handles combined archives, individually preserved
+# creator ZIPs, mixed collections and legacy flat layouts alike.
+run_model_update_check() { # $1 model_dir, $2 archived json, $3 model_id, $4 fresh json, $5 archive_base
+    local model_dir="$1" archived_json="$2" model_id="$3" fresh_json="$4" archive_base="$5"
     local plan plan_file staged_dir status entry action raw_name download_url declared_size
     local planned=0 downloaded=0 keep_count=0
 
@@ -1539,6 +1664,7 @@ run_model_update_check() { # $1 model_dir, $2 archived json, $3 model_id, $4 fre
     plan_file="$(mktemp "${TMPDIR:-/tmp}/mmf-update-plan.${model_id}.XXXXXX")"
     if ! plan="$(bash "$UPDATE_PLAN_SCRIPT" "$archived_json" "$fresh_json" 2>/dev/null)"; then
         echo -e "  ${YELLOW}[UPDCHK] Update plan failed for model ${model_id}: ${plan:-no output}${NC}"
+        models_update_unavailable=$((models_update_unavailable + 1))
         rm -f "$plan_file"
         return 0
     fi
@@ -1546,6 +1672,7 @@ run_model_update_check() { # $1 model_dir, $2 archived json, $3 model_id, $4 fre
     status="$($JQ_CMD -r '.status // ""' "$plan_file" 2>/dev/null)"
     if [[ "$status" != "unchanged" && "$status" != "updates" ]]; then
         echo -e "  ${YELLOW}[UPDCHK] Unusable update plan for model ${model_id}; falling back to the archive skip.${NC}"
+        models_update_unavailable=$((models_update_unavailable + 1))
         rm -f "$plan_file"
         return 0
     fi
@@ -1651,8 +1778,8 @@ run_model_update_check() { # $1 model_dir, $2 archived json, $3 model_id, $4 fre
         return 0
     fi
 
-    if ! apply_model_update "$archive" "$staged_dir" "$plan_file" "$model_id"; then
-        echo -e "  ${RED}[UPDCHK] Model ${model_id}: archive update failed — previous archive kept, metadata not committed.${NC}"
+    if ! apply_model_update "$model_dir" "$archive_base" "$staged_dir" "$plan_file" "$model_id"; then
+        echo -e "  ${RED}[UPDCHK] Model ${model_id}: update application failed — previous assets kept, metadata not committed.${NC}"
         rm -rf "$staged_dir"
         models_update_failed=$((models_update_failed + 1))
         UPDATE_OUTCOME="failed"
@@ -4049,6 +4176,7 @@ models_update_unchanged=0
 models_update_updated=0
 models_update_failed=0
 models_update_skipped_no_fresh=0
+models_update_unavailable=0
 update_new_assets=0
 update_revised_assets=0
 update_versions_preserved=0
@@ -4171,13 +4299,16 @@ for json_file in "${model_json_files[@]}"; do
     if model_assets_already_archived "$model_dir" "$json_file" "$model_id"; then
         existing_assets_archive=$(find_existing_assets_archive "$model_dir" "$(get_model_archive_basename "$json_file" "$model_id")" || true)
         update_handled=0
-        if [[ -n "$existing_assets_archive" ]] && [[ "$CHECK_UPDATES" == "1" ]]; then
+        if [[ "$CHECK_UPDATES" == "1" ]]; then
             fresh_json="${MODELS_ROOT}/_metadata/model_${model_id}.fresh.json"
             if [[ -f "$fresh_json" ]]; then
                 # Compare against the RAW archived _metadata copy, not the
                 # transient scrubbed view: both sides of the plan must come
-                # from the same Step-1 sanitization pipeline.
-                run_model_update_check "$model_dir" "${MODELS_ROOT}/_metadata/model_${model_id}.json" "$model_id" "$fresh_json" "$existing_assets_archive"
+                # from the same Step-1 sanitization pipeline. The checker
+                # dispatches per storage layout — combined archives,
+                # individually preserved creator ZIPs, mixed collections and
+                # legacy flat layouts are all eligible.
+                run_model_update_check "$model_dir" "${MODELS_ROOT}/_metadata/model_${model_id}.json" "$model_id" "$fresh_json" "$(get_model_archive_basename "$json_file" "$model_id")"
                 if [[ "$UPDATE_OUTCOME" == "unchanged" || "$UPDATE_OUTCOME" == "committed" ]]; then
                     # The archived metadata was committed from the fresh side
                     # file; the visible model copy is rewritten from it below.
@@ -4686,6 +4817,9 @@ echo -e "${GREEN}Update check (existing models for updates):${NC}"
 echo -e "  Models checked: $models_update_checked (unchanged: $models_update_unchanged, updated: $models_update_updated, failed: $models_update_failed)"
 if [[ "$models_update_skipped_no_fresh" -gt 0 ]]; then
 echo -e "  ${YELLOW}Models NOT checked (fresh metadata unavailable — refresh failed): $models_update_skipped_no_fresh${NC}"
+fi
+if [[ "$models_update_unavailable" -gt 0 ]]; then
+echo -e "  ${YELLOW}Models NOT checked (update plan unavailable): $models_update_unavailable${NC}"
 fi
 echo -e "  New assets: $update_new_assets"
 echo -e "  Revised assets: $update_revised_assets"
