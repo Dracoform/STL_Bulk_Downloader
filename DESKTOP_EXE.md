@@ -77,7 +77,7 @@ npm run dist:win
 
 Output installer path:
 
-- `dist\Bulk Downloader Setup 2.1.0-beta.1.exe`
+- `dist\Bulk Downloader Setup 2.1.0-beta.2.exe`
 
 ## Build macOS packages
 
