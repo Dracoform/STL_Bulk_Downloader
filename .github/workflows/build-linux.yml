@@ -124,7 +124,11 @@ jobs:
           fi
           report="$RUNNER_TEMP/startup-smoke-report.json"
           rm -f "$report"
-          MMF_MAIN_STARTUP_SMOKE=1 \
+          # electron-builder's AppRun resolves the packaged binary against
+          # $APPDIR, which the AppImage runtime normally provides; launch the
+          # extracted AppRun with it set explicitly.
+          APPDIR="$extract_dir/squashfs-root" \
+            MMF_MAIN_STARTUP_SMOKE=1 \
             MMF_STARTUP_SMOKE_REPORT="$report" \
             MMF_SMOKE_PROFILE="$RUNNER_TEMP/startup-smoke-profile" \
             xvfb-run --auto-servernum "$extract_dir/squashfs-root/AppRun" --disable-gpu &
