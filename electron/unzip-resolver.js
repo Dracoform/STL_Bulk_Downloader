@@ -23,6 +23,17 @@ const KNOWN_UNZIP_ROOTS = [
     "/usr/local/bin/unzip",     // macOS Intel Homebrew / custom installs
 ];
 
+// Binary names to probe in PATH directories and in the vendored tool
+// directory: on Windows the executable carries the .exe extension, and the
+// application vendors Info-ZIP into tools/ (scripts/fetch-windows-zip.js).
+const UNZIP_BINARY_NAMES = process.platform === "win32"
+    ? ["unzip.exe", "unzip"]
+    : ["unzip"];
+
+const VENDORED_TOOL_CANDIDATES = process.platform === "win32"
+    ? ["tools/unzip.exe", "unzip.exe"]
+    : [];
+
 /**
  * Validate that a path is absolute and executable.
  * Returns the validated path or null if invalid.
@@ -77,6 +88,7 @@ function resolveViaBash(scriptRoot) {
 /**
  * Search PATH for unzip using a portable approach (no shell dependency).
  * Validates that all PATH entries are absolute paths before searching.
+ * On Windows each directory is probed for unzip.exe as well as unzip.
  */
 function resolveViaPath() {
     const pathDirs = (process.env.PATH || "").split(path.delimiter)
@@ -85,8 +97,24 @@ function resolveViaPath() {
         .filter(dir => path.isAbsolute(dir)); // Defense in depth: only absolute paths
     
     for (const dir of pathDirs) {
-        const candidate = path.join(dir, "unzip");
-        const validated = validateExecutablePath(candidate);
+        for (const name of UNZIP_BINARY_NAMES) {
+            const candidate = path.join(dir, name);
+            const validated = validateExecutablePath(candidate);
+            if (validated) return validated;
+        }
+    }
+    return null;
+}
+
+/**
+ * Prefer the application-vendored Info-ZIP tools when present (Windows
+ * packaging ships tools/unzip.exe next to the app). These are part of the
+ * trusted application payload — never workspace-controlled.
+ */
+function resolveViaVendoredTools(scriptRoot) {
+    if (!scriptRoot) return null;
+    for (const candidate of VENDORED_TOOL_CANDIDATES) {
+        const validated = validateExecutablePath(path.join(scriptRoot, candidate));
         if (validated) return validated;
     }
     return null;
@@ -134,11 +162,15 @@ function resolveUnzip(scriptRoot, resolverOverride = null) {
         if (bashResult) return bashResult;
     }
 
-    // 3. Portable PATH search (sanitized to absolute paths only)
+    // 3. Vendored application tools (Windows packaging: tools/unzip.exe)
+    const vendoredResult = resolveViaVendoredTools(scriptRoot);
+    if (vendoredResult) return vendoredResult;
+
+    // 4. Portable PATH search (sanitized to absolute paths only)
     const pathResult = resolveViaPath();
     if (pathResult) return pathResult;
 
-    // 4. Known fallback roots (trusted system locations)
+    // 5. Known fallback roots (/opt/homebrew/bin, /usr/local/bin, etc.)
     const knownResult = resolveViaKnownRoots();
     if (knownResult) return knownResult;
 

@@ -83,11 +83,14 @@ jobs:
       - name: Real Electron preload + IPC runtime smokes under Xvfb (mandatory gate)
         # Dedicated sandboxed-preload and cold-start smokes that the test_*.js
         # glob does not cover. These validate the production preload in a real
-        # sandboxed renderer, not just module-level logic.
+        # sandboxed renderer, not just module-level logic. The smokes are
+        # Electron-entry scripts (they require("electron") for app/ipcMain),
+        # so they must be launched WITH the Electron binary — plain node gets
+        # a string export and crashes with "app is undefined".
         run: |
           set -e
-          xvfb-run --auto-servernum node _tools/smoke_electron_runtime.js
-          xvfb-run --auto-servernum node _tools/smoke_preload_runtime.js
+          xvfb-run --auto-servernum node node_modules/electron/cli.js _tools/smoke_electron_runtime.js
+          xvfb-run --auto-servernum node node_modules/electron/cli.js _tools/smoke_preload_runtime.js
 
       - name: Build Linux packages (AppImage + deb, unsigned)
         env:

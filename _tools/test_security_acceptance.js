@@ -206,11 +206,19 @@ test("resolveUnzip ignores workspace-controlled relative PATH entries", () => {
                 assert.notEqual(resolved, evilUnzip, 
                     "Resolver must NOT return workspace-controlled executable");
                 
-                // Verify it's a legitimate system location.
-                const trustedLocations = ["/usr/bin/unzip", "/bin/unzip", "/opt/homebrew/bin/unzip", "/usr/local/bin/unzip"];
-                assert.ok(trustedLocations.includes(resolved) || 
-                          resolved.startsWith("/usr/") || resolved.startsWith("/bin/"),
-                    `Resolved path should be in trusted system location: ${resolved}`);
+                // Verify it's a legitimate system location: POSIX trusted
+                // system roots, or on Windows the application-vendored
+                // tools/unzip.exe and PATH-probed unzip.exe (Windows has no
+                // POSIX-style system roots).
+                if (process.platform === "win32") {
+                    assert.match(path.basename(resolved).toLowerCase(), /^unzip(\.exe)?$/,
+                        `Resolved path should name the unzip executable: ${resolved}`);
+                } else {
+                    const trustedLocations = ["/usr/bin/unzip", "/bin/unzip", "/opt/homebrew/bin/unzip", "/usr/local/bin/unzip"];
+                    assert.ok(trustedLocations.includes(resolved) ||
+                              resolved.startsWith("/usr/") || resolved.startsWith("/bin/"),
+                        `Resolved path should be in trusted system location: ${resolved}`);
+                }
             }
         } finally {
             process.env.PATH = originalPath;
@@ -250,11 +258,19 @@ test("resolveUnzip ignores workspace-controlled absolute PATH entries pointing t
                 assert.notEqual(resolved, evilUnzip, 
                     "Resolver must NOT return workspace-controlled executable even with absolute PATH");
                 
-                // Verify it's a legitimate system location.
-                const trustedLocations = ["/usr/bin/unzip", "/bin/unzip", "/opt/homebrew/bin/unzip", "/usr/local/bin/unzip"];
-                assert.ok(trustedLocations.includes(resolved) || 
-                          resolved.startsWith("/usr/") || resolved.startsWith("/bin/"),
-                    `Resolved path should be in trusted system location: ${resolved}`);
+                // Verify it's a legitimate system location: POSIX trusted
+                // system roots, or on Windows the application-vendored
+                // tools/unzip.exe and PATH-probed unzip.exe (Windows has no
+                // POSIX-style system roots).
+                if (process.platform === "win32") {
+                    assert.match(path.basename(resolved).toLowerCase(), /^unzip(\.exe)?$/,
+                        `Resolved path should name the unzip executable: ${resolved}`);
+                } else {
+                    const trustedLocations = ["/usr/bin/unzip", "/bin/unzip", "/opt/homebrew/bin/unzip", "/usr/local/bin/unzip"];
+                    assert.ok(trustedLocations.includes(resolved) ||
+                              resolved.startsWith("/usr/") || resolved.startsWith("/bin/"),
+                        `Resolved path should be in trusted system location: ${resolved}`);
+                }
             }
         } finally {
             process.env.PATH = originalPath;
@@ -571,11 +587,19 @@ test("resolveUnzip does not select mock executable in authorized workspace with 
                 assert.notEqual(resolved, mockUnzip, 
                     "Resolver must NOT select workspace-controlled executable even with absolute PATH");
                 
-                // Verify it's a legitimate system location.
-                const trustedLocations = ["/usr/bin/unzip", "/bin/unzip", "/opt/homebrew/bin/unzip", "/usr/local/bin/unzip"];
-                assert.ok(trustedLocations.includes(resolved) || 
-                          resolved.startsWith("/usr/") || resolved.startsWith("/bin/"),
-                    `Resolved path should be in trusted system location: ${resolved}`);
+                // Verify it's a legitimate system location: POSIX trusted
+                // system roots, or on Windows the application-vendored
+                // tools/unzip.exe and PATH-probed unzip.exe (Windows has no
+                // POSIX-style system roots).
+                if (process.platform === "win32") {
+                    assert.match(path.basename(resolved).toLowerCase(), /^unzip(\.exe)?$/,
+                        `Resolved path should name the unzip executable: ${resolved}`);
+                } else {
+                    const trustedLocations = ["/usr/bin/unzip", "/bin/unzip", "/opt/homebrew/bin/unzip", "/usr/local/bin/unzip"];
+                    assert.ok(trustedLocations.includes(resolved) ||
+                              resolved.startsWith("/usr/") || resolved.startsWith("/bin/"),
+                        `Resolved path should be in trusted system location: ${resolved}`);
+                }
             }
         } finally {
             process.env.PATH = originalPath;

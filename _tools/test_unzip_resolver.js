@@ -32,9 +32,12 @@ test("resolveUnzip finds unzip via PATH on Linux/macOS", () => {
     const resolved = resolveUnzip(scriptRoot);
     
     if (process.platform === "win32") {
-        // Windows uses different discovery (PowerShell + known roots).
-        assert.ok(resolved || process.env.MMF_UNZIP_PATH, 
-            "Windows should either find unzip or have MMF_UNZIP_PATH set");
+        // Windows: vendored tools/unzip.exe (trusted application payload) or
+        // a PATH-probed unzip.exe must be found.
+        assert.ok(resolved, "Windows should resolve unzip via vendored tools or PATH");
+        assert.ok(path.isAbsolute(resolved), "Windows resolution must be absolute");
+        assert.match(path.basename(resolved).toLowerCase(), /^unzip(\.exe)?$/,
+            "Windows resolution must name the unzip executable");
     } else {
         // Linux/macOS: PATH search should work.
         const whichResult = spawnSync("which", ["unzip"], { encoding: "utf8" });
@@ -51,8 +54,12 @@ test("resolveUnzip finds unzip via PATH on Linux/macOS", () => {
 test("resolveUnzip respects MMF_UNZIP_PATH environment override", () => {
     const scriptRoot = path.resolve(__dirname, "..");
     
-    // Set a custom unzip path.
-    const customPath = "/usr/bin/unzip";
+    // Set a custom unzip path — an existing absolute executable on the
+    // current platform (the override is a pass-through validated for
+    // absoluteness and executability, so any real executable exercises it).
+    const customPath = process.platform === "win32"
+        ? path.join(process.env.SystemRoot || "C:\\Windows", "system32", "cmd.exe")
+        : "/usr/bin/unzip";
     process.env.MMF_UNZIP_PATH = customPath;
     
     try {
@@ -184,6 +191,12 @@ test("verifyOriginalZip fails gracefully when no unzip is available (determinist
         // Verify the ZIP with the found unzip.
         const verified = await verifyOriginalZip(zipPath);
         assert.ok(verified, "verifyOriginalZip should succeed when unzip is available at standard location");
+    } else if (process.platform === "win32") {
+        // Windows always has the vendored tools/unzip.exe (committed to the
+        // repository), so the "no unzip anywhere" state cannot occur there.
+        // The missing-unzip failure path is covered deterministically by the
+        // resolver-injection tests in test_security_acceptance.js.
+        t.skip("vendored tools/unzip.exe is always present on Windows");
     } else {
         // On systems without standard unzip locations, test that verification fails gracefully.
         // Save original environment.
