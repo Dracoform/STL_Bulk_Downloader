@@ -264,11 +264,11 @@ async function hashFile(file, maxBytes, sync = false) {
                 // the durability sync goes through a separate read-write
                 // handle; a denial there degrades gracefully.
                 try {
-                    const writeHandle = fs.openSync(file, "r+");
+                    const writeHandle = await fs.open(file, "r+");
                     try {
-                        fs.fsyncSync(writeHandle);
+                        await writeHandle.sync();
                     } finally {
-                        fs.closeSync(writeHandle);
+                        await writeHandle.close();
                     }
                 } catch (error) {
                     if (error.code !== "EPERM") throw error;
