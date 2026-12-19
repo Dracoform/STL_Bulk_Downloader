@@ -25,6 +25,7 @@ const {
     whereCommand,
     checkBash
 } = require("./bash-resolver");
+const { resolveUnzip } = require("./unzip-resolver");
 const { spawn, spawnSync } = require("child_process");
 const {
     openMmfLoginWindow,
@@ -947,8 +948,10 @@ function checkZipPackaging(bash = checkBash()) {
 
 function getDependencySummary() {
     if (isMac) {
-        const unzip = "/usr/bin/unzip";
-        const installed = isExecutableFile(unzip);
+        // Use portable unzip discovery for consistency with Linux/Windows paths.
+        const scriptRoot = getScriptRoot();
+        const unzipPath = resolveUnzip(scriptRoot);
+        const installed = Boolean(unzipPath);
         return {
             isWindows: false,
             isMac: true,
@@ -956,7 +959,7 @@ function getDependencySummary() {
             installMethod: "manual",
             missingRequired: installed ? [] : ["unzip"],
             dependencies: [{ key: "unzip", displayName: "macOS UnZip", required: true,
-                installed, version: "", path: installed ? unzip : "", packageId: "",
+                installed, version: "", path: installed ? unzipPath : "", packageId: "",
                 note: "Used to verify original ZIP archives without extracting them." }]
         };
     }
@@ -2018,8 +2021,10 @@ function buildStepPlan(stepKey, rawConfig, permissions) {
             return { accepted: false, message: "Supply both MMF cookies and select 1 to 500 valid model IDs." };
         }
         const script = path.join(scriptRoot, "electron", "mmf-originals.js");
-        if (!ensureFileExists(script) || !isExecutableFile("/usr/bin/unzip")) {
-            return { accepted: false, message: "The originals worker and macOS unzip are required." };
+        // Resolve unzip using portable discovery (env override → bash+mmf-archive-tools.sh → PATH → known roots).
+        const unzipPath = resolveUnzip(scriptRoot);
+        if (!ensureFileExists(script) || !unzipPath) {
+            return { accepted: false, message: "The originals worker and a working unzip executable are required." };
         }
         return {
             accepted: true,
@@ -2028,7 +2033,7 @@ function buildStepPlan(stepKey, rawConfig, permissions) {
             command: process.execPath,
             args: [script],
             cwd: permissions.root,
-            env: { ELECTRON_RUN_AS_NODE: "1" },
+            env: { ELECTRON_RUN_AS_NODE: "1", MMF_UNZIP_PATH: unzipPath },
             originals: { root: permissions.root, rootIdentity: permissions.rootIdentity,
                 models, scope: credentialScope(saved), cookie }
         };

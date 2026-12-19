@@ -19,7 +19,7 @@ const assetVariables = [
     "MMF_MIN_FREE_SPACE_GB", "MMF_ARCHIVE_MODE", "MMF_CHECK_UPDATES"
 ];
 const stepVariables = new Map([
-    ["originals", ["ELECTRON_RUN_AS_NODE"]],
+    ["originals", ["ELECTRON_RUN_AS_NODE", "MMF_UNZIP_PATH"]],
     // Step 1 consumes the update-check refresh flag: with update checking on,
     // existing valid metadata is refreshed into .fresh side files instead of
     // being skipped outright.

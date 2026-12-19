@@ -1,0 +1,454 @@
+=== _tools/test_archive_layout.js ===
+✔ models from multiple creators are grouped by their metadata creator (397.993093ms)
+✔ identically named models from different creators live in separate creator folders (395.004739ms)
+✔ same-name models within one creator are disambiguated by model id (636.966452ms)
+✔ migration moves flat archives into the hierarchical layout without transfers (135.399202ms)
+✔ migration is resumable and never overwrites conflicts (57.675077ms)
+✔ the Electron layout module groups exactly like the bash module (2.315218ms)
+✔ a missing archive under the new layout is re-downloaded without touching existing assets (533.236433ms)
+✔ the malformed alpha.28 models/ tree is repaired into the workspace root without transfers (146.648396ms)
+✔ a workspace named models is used directly as the archive root (206.980566ms)
+✔ real-world MMF creator shapes resolve: flat catalog fields and creator index (600.66365ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 3119.81579
+[exit:0] _tools/test_archive_layout.js
+=== _tools/test_asset_association.js ===
+✔ shuffled metadata with pairwise-swapped declared sizes keeps every filename bound to its own payload (422.108843ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 426.722033
+[exit:0] _tools/test_asset_association.js
+=== _tools/test_batch_folder.js ===
+skipped on non-Windows: fixtures assert Windows-style drive paths
+[exit:0] _tools/test_batch_folder.js
+=== _tools/test_creator_browser.js ===
+✔ creator extraction deduplicates by creator ID and counts owned models (6.441295ms)
+✔ rows without a usable creator ID are skipped, names fall back to the username (0.146001ms)
+✔ sorting is alphabetical and case-insensitive, ties resolved by numeric creator ID (0.178687ms)
+✔ the creator index is built from the existing authenticated library retrieval (6.806438ms)
+✔ an index built from an unpaginated or failing feed is reported as incomplete (1.178709ms)
+✔ the creator index is cached per session: switching creators never refetches it, a new session does (0.930063ms)
+✔ creator search is case-insensitive and partial over name, username and ID (0.300318ms)
+✔ a persisted selection resolves by ID against the loaded index (0.142719ms)
+✔ the creator-selection reset preserves the index (selection clears, index survives) (0.222134ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 21.397954
+[exit:0] _tools/test_creator_browser.js
+=== _tools/test_creator_restore.js ===
+✔ settings restore uses the persisted record and shows the name without the index (0.799635ms)
+✔ the load button label reflects the catalog scope (0.302521ms)
+✔ clearing the selection clears the persisted filter field too (0.236125ms)
+✔ restore does not automatically trigger catalog retrieval or downloads (0.201614ms)
+✔ restore/reconcile/label behaviour against a simulated element set (2.746587ms)
+✔ displayed selection and actual catalog filtering agree (0.570726ms)
+✔ the extraction survives a CRLF checkout (Windows CI line endings) (1.166221ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 10.861359
+[exit:0] _tools/test_creator_restore.js
+=== _tools/test_creator_switching.js ===
+✔ switching creators within one authenticated session loads each creator's own catalog (12.397296ms)
+✔ a previously loaded catalog is reused without any network request until cleared (1.688536ms)
+✔ creator-switch reset clears the selection and batch state and preserves the session, workspace and data (0.251352ms)
+✔ a creator switch is blocked while a download is active or paused (0.144843ms)
+✔ creator-switching dependencies in main.js are all actually exported by their modules (1.339011ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 20.327994
+[exit:0] _tools/test_creator_switching.js
+=== _tools/test_desktop_credential_store.js ===
+✔ fresh installs start memory-only and ordinary preferences cannot persist secrets (13.460345ms)
+✔ detection and declined consent never reuse, rewrite or expose legacy credentials (5.450351ms)
+✔ confirmed migration verifies protected storage before removing legacy entries (23.500888ms)
+✔ unavailable encryption and basic_text allow memory-only use without migrating (0.963494ms)
+✔ failed encryption verification and failed protected write leave legacy bytes untouched (1.160982ms)
+✔ interruption after protected publication preserves the legacy record and permits retry (26.983527ms)
+✔ locked ciphertext survives preference writes and explicit removal affects only legacy entries (20.426052ms)
+✔ an account replacement swaps the full in-memory credential set and isolates catalog preferences (0.830884ms)
+✔ macOS memory-only status leaves Keychain unopened until an explicit remember action (0.556232ms)
+✔ an explicitly session-only store leaves existing protected and legacy records untouched (0.528394ms)
+✔ the async availability API is preferred and the deprecated sync call is never made (21.825199ms)
+✔ a rejecting or false async availability probe reports protected-unavailable and writes no plaintext (0.790508ms)
+✔ remembered credentials persist and survive a store restart (async availability path) (20.112224ms)
+✔ an Electron without the async API keeps the legacy availability check working (20.027898ms)
+ℹ tests 14
+ℹ suites 0
+ℹ pass 14
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 162.416368
+[exit:0] _tools/test_desktop_credential_store.js
+=== _tools/test_desktop_ipc.js ===
+✔ all preload invokes use protected handlers and reject other frames or documents before side effects (3.794165ms)
+✔ desktop window denies renderer navigation, redirects and popups (0.263771ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 9.316153
+[exit:0] _tools/test_desktop_ipc.js
+=== _tools/test_downloaded_scan.js ===
+  PASS  finds models across every batch folder
+  PASS  counts a folder with no archive as unfinished
+  PASS  another creator's models are not counted
+  PASS  an _originals backup is not counted as downloaded
+  PASS  reports which folders it looked in
+  PASS  works when pointed at a batch folder
+  PASS  only new models (and the unfinished one) are queued
+  PASS  an unknown creator reports nothing, without failing
+  PASS  record survives deleting every folder
+  PASS  nothing is left on disk to find
+  PASS  so the ledger is what knew
+  PASS  still queues only the new models after deletion
+  PASS  one creator's ledger does not leak into another
+  PASS  re-recording adds nothing
+  PASS  ledger is found when pointed at a batch folder
+
+15/15 passed
+[exit:0] _tools/test_downloaded_scan.js
+=== _tools/test_folder_grants.js ===
+✔ only native-selected roots and their physical descendants become eligible (1.984934ms)
+✔ rejects links or junctions, hardlinks and a grant root replaced after selection (1.794579ms)
+✔ only bounded, regular files can be read, and files cannot be opened as directories (0.994644ms)
+✔ IPC dispatch performs grants before workflow writes and asks for native install consent (0.673314ms)
+ℹ tests 4
+ℹ suites 0
+ℹ pass 4
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 9.938313
+[exit:0] _tools/test_folder_grants.js
+=== _tools/test_load_button_state.js ===
+✔ successful retrieval restores the enabled button with the creator label (0.747085ms)
+✔ cached retrieval follows the same transitions (controller is transport-agnostic) (0.134421ms)
+✔ failed retrieval restores the appropriate label and enabled state (0.116339ms)
+✔ cancellation/stale-after-creator-switch: response is discarded and the new creator's label is restored (0.126399ms)
+✔ repeated creator switching: a newer run owns the controls; the stale run never clobbers it (0.123452ms)
+✔ refreshLabel keeps the progress label during a run and updates it after selection changes (0.117235ms)
+✔ finish is idempotent and creator-id comparison is string-based (0.107937ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 6.650625
+[exit:0] _tools/test_load_button_state.js
+=== _tools/test_m1r_boundaries.js ===
+✔ a direct signed target keeps its exact bytes on worker stdin (cookie selection is the worker policy's job) (25.686443ms)
+✔ production metadata writes a stable file route and removes known credentials and signed URLs (5.498967ms)
+✔ a failed signed asset stream removes its owned partial output and preserves existing files (3.783056ms)
+✔ aborting an in-flight JSON request destroys the transport and waits for close (0.684427ms)
+✔ a malformed bearer challenge cannot use text inside a quoted realm as a verdict (0.326288ms)
+✔ reopening after interruption following legacy cleanup sees one committed session (17.847866ms)
+✔ POSIX workflow stop confirms the child group exited (53.333126ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 111.14348
+[exit:0] _tools/test_m1r_boundaries.js
+=== _tools/test_main_startup.js ===
+Downloading Electron binary...
+﹣ production main.js reaches its main window without uncaught exceptions (0.531813ms) # No display server on this host; the packaged-application smoke and the Windows CI release gate cover startup
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 4.943469
+[exit:0] _tools/test_main_startup.js
+=== _tools/test_metadata_refresh.js ===
+✔ enabled update check: archived metadata is refreshed into .fresh side files without clobbering (81.874963ms)
+✔ disabled update check: existing metadata is skipped without any refresh (31.810207ms)
+ℹ tests 2
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 118.101178
+[exit:0] _tools/test_metadata_refresh.js
+=== _tools/test_mmf_auth_window.js ===
+✔ login and fallback windows are sandboxed, use ephemeral state and deny foreign navigation and permissions (5.666824ms)
+✔ capture skips a foreign final origin and discards results if navigation changes during evaluation (1.830727ms)
+✔ capture includes only unambiguous root cookies for the first-party HTTPS origin (1.792925ms)
+✔ publishable key capture is bound to the active auth window and reset after navigation (1.274548ms)
+✔ empty JWT or publishable key fail the capture with sanitized diagnostics (503.917356ms)
+✔ capture retries the JWT read while the page stays stable (2004.698797ms)
+✔ navigation, popup and api-key decisions are logged with origins and reasons only (1.59798ms)
+✔ storage and cookie censuses report key and cookie names without values (1.432833ms)
+✔ reopening uses a verified account profile or falls back to the approved homepage (1.074993ms)
+✔ logout destroys auth windows and reports each current and legacy browser store (1.113592ms)
+✔ logout invalidates a capture which was already evaluating the login page (0.995099ms)
+ℹ tests 11
+ℹ suites 0
+ℹ pass 11
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 2531.451818
+[exit:0] _tools/test_mmf_auth_window.js
+=== _tools/test_mmf_catalog_pagination.js ===
+✔ catalog pagination retains the server page size through the last short page (13.226636ms)
+✔ incomplete pages never return a partial replacement catalog (1.907093ms)
+✔ valid duplicates and intentional creator filtering are accounted for separately (0.379502ms)
+✔ a bare array or empty feed is accounted for without assuming additional pages (0.485485ms)
+✔ missing creator IDs do not silently drop records from a filtered refresh (0.19999ms)
+ℹ tests 5
+ℹ suites 0
+ℹ pass 5
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 20.847262
+[exit:0] _tools/test_mmf_catalog_pagination.js
+=== _tools/test_mmf_download.js ===
+✔ documented same-origin and signed redirects preserve the exact request target (8.624028ms)
+✔ metadata, file, workflow test and public preview requests use their designated routes (4.883294ms)
+✔ individual-file redirects to MMF asset hosts are allowed without cookies (1.515704ms)
+✔ blocked transfers report the destination scheme, host and port only (0.910295ms)
+✔ preview-image redirects to the MMF asset-CDN family are allowed without cookies (0.730488ms)
+✔ image destinations outside the MMF asset family remain blocked with sanitized diagnostics (0.329799ms)
+✔ binary STL structure: valid binary, ASCII and truncated transfers are told apart (1.530941ms)
+✔ archival preservation: only empty files and HTML/error responses are rejected; structural anomalies are advisory (1.031362ms)
+✔ creator-supplied ZIP downloads keep their original route; raw files use the canonical route (1.224673ms)
+✔ scheme-less creator-ZIP routes are resolved per RFC 3986 and diagnosed structurally (0.318288ms)
+✔ the metadata redaction boundary preserves MMF asset routes and sentinels stay unusable (12.46569ms)
+✔ unapproved and malformed redirects never reach the next request or leak the target (2.7253ms)
+✔ bounds loops and prevents returning from an external host to a credentialed route (0.381127ms)
+✔ public resolver pins checked records and rejects private or mixed answers (0.560838ms)
+[MMF] Credential diagnostics: stage=transfer-handoff source=shell-worker-stdin present=0 phpFields=0 clearanceFields=0 malformedFields=0 verdict=absent
+[MMF] Credential diagnostics: stage=transfer-handoff source=shell-worker-stdin present=1 phpFields=1 clearanceFields=0 malformedFields=0 verdict=incomplete-or-ambiguous
+✔ canonical creator-ZIP per-file request carries the scoped cookie; a missing one is a credential failure, not destination policy (1.968304ms)
+✔ credential diagnostics report cookie-name presence and verdicts without values (0.121528ms)
+✔ shell bridge reports blocked transfer as incomplete and keeps signed URLs out of diagnostics (34.416797ms)
+✔ Step 2 test mode exits incomplete on a denied asset without echoing its URL (113.460501ms)
+ℹ tests 18
+ℹ suites 0
+ℹ pass 18
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 193.706369
+[exit:0] _tools/test_mmf_download.js
+=== _tools/test_mmf_originals.js ===
+﹣ publishes verified originals, preserves declared names, and reuses matching local bytes (0.692958ms) # SKIP
+✔ a declared signed source goes directly to the asset endpoint without storing its signature (230.23764ms)
+✔ incomplete originals produce no receipt and do not consume unrelated files (40.00927ms)
+✔ refusal or rate limits stop later models without publishing a partial model (29.519504ms)
+✔ a server cooldown survives restart and blocks transport until Retry-After expires (32.067427ms)
+✔ the originals store refuses to adopt an unrelated directory or follow a replaced root (1.33771ms)
+﹣ a same-length ZIP with damaged payload fails independent CRC verification (0.064248ms) # SKIP
+✔ identical declarations in different credential scopes get independent receipts (41.147544ms)
+✔ concurrent publication never replaces a receipt or credits different bytes as reuse (26.159714ms)
+✔ terminal outcome handling requires valid per-model results instead of relying on exit zero (0.310162ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 2
+ℹ todo 0
+ℹ duration_ms 405.948759
+[exit:0] _tools/test_mmf_originals.js
+=== _tools/test_mmf_request_policy.js ===
+✔ routes each credential type only to its designated MMF API (1.656064ms)
+✔ rejects malformed or out-of-policy destinations before reaching transport (0.912824ms)
+✔ JSON requests return redirects without requesting a second destination (0.89115ms)
+✔ catalog lookup uses the scoped transport for account and preview pages (11.004983ms)
+✔ manual and migrated cookie headers drop unrelated values and ambiguous sessions (0.15997ms)
+✔ a changed verified account stops discovery before fetching a preview page (0.252085ms)
+✔ first-party redirects for account purposes stay within the cookie scope (0.755731ms)
+✔ destination summaries expose path type and transport facts without sensitive data (0.234592ms)
+✔ blocked classification attaches a sanitized destination summary (0.190552ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 21.14317
+[exit:0] _tools/test_mmf_request_policy.js
+=== _tools/test_mmf_session_check.js ===
+✔ refusal, throttle, challenge and unverifiable responses have distinct non-valid outcomes (0.891363ms)
+✔ only explicit bearer invalidation marks expiry and only verified identities pass (0.361489ms)
+✔ workflow log text cannot clear persisted or in-memory credentials (0.668021ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7.169808
+[exit:0] _tools/test_mmf_session_check.js
+=== _tools/test_model_update_check.js ===
+✔ unchanged model: zero transfers, archive untouched, fresh metadata committed (172.148148ms)
+✔ added asset: only the new asset transfers and the archive gains its entry (253.058058ms)
+✔ replaced asset: changed payload re-downloaded, entry updated, old version preserved (258.527846ms)
+✔ renamed asset: old entry removed, new entry present, previous version preserved (262.29485ms)
+✔ removed asset: kept in the archive, reported, no transfer (168.551888ms)
+✔ failed update: transfer failure leaves the previous archive and metadata intact (164.469513ms)
+✔ interrupted update: SIGTERM mid-transfer keeps the archive intact; the re-run completes it (1977.883093ms)
+✔ models without a fresh side file are NOT checked and reported separately (140.594902ms)
+✔ the startup diagnostic reports update checking as disabled when the GUI turns it off (143.767316ms)
+✔ zero-transfer subsequent run: after a committed update the same fresh metadata changes nothing (406.495126ms)
+✔ unchanged creator-ZIP model: zero transfers, files untouched, no versions (164.836668ms)
+✔ revised creator ZIP: only that ZIP transfers, replaced byte for byte, previous version in _versions (264.527545ms)
+✔ added creator ZIP: downloaded as its own file beside the existing ones (239.854678ms)
+✔ removed creator ZIP: kept on disk, reported, no transfer (166.529533ms)
+✔ renamed creator ZIP: old file replaced by the new name, previous version in _versions (284.212664ms)
+✔ mixed collection: STL entry updated in the archive while the creator ZIP stays untouched (288.627518ms)
+✔ failed creator-ZIP update: transfer failure leaves the previous ZIP intact (170.495925ms)
+ℹ tests 17
+ℹ suites 0
+ℹ pass 17
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5532.326694
+[exit:0] _tools/test_model_update_check.js
+=== _tools/test_native_path.js ===
+✔ doubled backslashes from escaped examples collapse to native separators (0.873197ms)
+✔ forward slashes are normalized on Windows drive paths (0.122827ms)
+✔ UNC paths keep their leading double separator (0.142229ms)
+✔ extended-length paths keep their prefix verbatim (0.137014ms)
+✔ wrapping quotes from pasted JSON or shell values are stripped (0.12691ms)
+✔ posix paths collapse duplicate separators but keep the leading one (0.136793ms)
+✔ empty and whitespace input stays empty (0.10763ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7.010196
+[exit:0] _tools/test_native_path.js
+=== _tools/test_native_step2.js ===
+﹣ archive tools use native Unix executables and limit the bundled PE to Windows shells (1.119095ms) # SKIP
+✔ archive tool resolution rejects a PATH entry relative to the workspace (5.115158ms)
+✔ full Step 2 stops before creating output when archive tools are unavailable (11.359658ms)
+﹣ full Step 2 packages loose meshes on native Bash and resumes without another transfer (0.085907ms) # SKIP
+ℹ tests 4
+ℹ suites 0
+ℹ pass 2
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 2
+ℹ todo 0
+ℹ duration_ms 22.875026
+[exit:0] _tools/test_native_step2.js
+=== _tools/test_preload_runtime.js ===
+skipped on linux: no display server available for Electron runtime
+[exit:0] _tools/test_preload_runtime.js
+=== _tools/test_renderer_interaction.js ===
+﹣ renderer interaction: browse, select, load, switch creators and failed retrieval restore the button state (0.521726ms) # No display server on this host; the Windows CI gate covers the renderer interaction
+ℹ tests 1
+ℹ suites 0
+ℹ pass 0
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 1
+ℹ todo 0
+ℹ duration_ms 5.112862
+[exit:0] _tools/test_renderer_interaction.js
+=== _tools/test_update_plan.js ===
+✔ all-unchanged metadata produces an empty plan with no transfers (10.740466ms)
+✔ a new asset id is classified as add/new (8.418059ms)
+✔ declared size change alone marks the asset revised (8.541539ms)
+✔ created_at change alone marks the asset revised (8.25912ms)
+✔ size and created_at both changed count as ONE revised asset (8.854815ms)
+✔ renamed asset counts as renamed, not revised, and carries old_filename (8.727891ms)
+✔ an asset gone from the fresh metadata is removed but preserved (status unchanged) (11.52492ms)
+✔ renamed + added + removed are counted independently (8.602773ms)
+✔ id-less assets fall back to filename matching (17.97562ms)
+✔ null sizes on both sides are equal; one null is a revision (16.324584ms)
+✔ malformed fresh JSON exits 2 with an empty stdout (5.319485ms)
+✔ a missing archived file exits 2 with a diagnostic (2.34684ms)
+ℹ tests 12
+ℹ suites 0
+ℹ pass 12
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 121.392582
+[exit:0] _tools/test_update_plan.js
+=== _tools/test_workflow_diagnostics.js ===
+✔ workflow log buffers split secrets, headers and signed URLs before emitting (1.242689ms)
+✔ oversized or interrupted diagnostics cannot emit a sensitive suffix (1.196592ms)
+✔ ordinary typed progress survives intact (0.189348ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 7.003883
+[exit:0] _tools/test_workflow_diagnostics.js
+=== _tools/test_workflow_environment.js ===
+✔ update-check configuration passes through the real allowlists (alpha.32 regression) (0.825448ms)
+✔ POSIX workflow receives only expected variables in a child process (21.936665ms)
+✔ Windows resolves case-insensitive platform names to one canonical key (0.216953ms)
+✔ postprocessing receives step settings without any MMF authentication variables (0.161098ms)
+✔ desktop writes the cookie to worker stdin without exposing it to shell descendants (5.022619ms)
+✔ missing and invalid protected input stop before a workflow can make requests (4.353655ms)
+✔ a worker that exits early does not cause an unhandled stdin error (19.894808ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 56.193005
+[exit:0] _tools/test_workflow_environment.js

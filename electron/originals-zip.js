@@ -1,5 +1,10 @@
 const fs = require("node:fs/promises");
 const { spawn } = require("node:child_process");
+const path = require("node:path");
+const { resolveUnzip } = require("./unzip-resolver");
+
+// Repository root for locating mmf-archive-tools.sh (originals-zip.js lives in electron/).
+const SCRIPT_ROOT = path.resolve(__dirname, "..");
 
 const MAX_DIRECTORY_BYTES = 16 * 1024 * 1024;
 const MAX_ENTRIES = 20000;
@@ -46,9 +51,18 @@ async function isBoundedZip(path) {
 async function verifyOriginalZip(path) {
     if (!await isBoundedZip(path)) return false;
     return new Promise((resolve) => {
-        const child = spawn("/usr/bin/unzip", ["-tqq", path], {
+        // Resolve unzip executable using portable discovery (env override → bash+mmf-archive-tools.sh → PATH → known roots).
+        const unzipPath = resolveUnzip(SCRIPT_ROOT);
+
+        if (!unzipPath) {
+            // No unzip found on this system — verification cannot proceed.
+            resolve(false);
+            return;
+        }
+
+        const child = spawn(unzipPath, ["-tqq", path], {
             stdio: "ignore",
-            env: { PATH: "/usr/bin:/bin", LC_ALL: "C" },
+            env: { PATH: process.env.PATH || "/usr/bin:/bin", LC_ALL: "C" },
             timeout: 60000,
             killSignal: "SIGKILL"
         });

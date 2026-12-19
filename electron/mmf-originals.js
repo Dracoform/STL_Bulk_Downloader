@@ -8,6 +8,111 @@ const { classifyDownload, scopedCookieHeader } = require("./mmf-request-policy")
 const { verifyOriginalZip } = require("./originals-zip");
 const { writePrivateRecord } = require("./desktop-credential-store");
 
+// ---------------------------------------------------------------------------
+// O_NOFOLLOW-aware open helpers with verified fallback for platforms where
+// O_NOFOLLOW is unavailable or unsupported (e.g., Windows libuv limitations).
+//
+// Security model:
+//   - PRIMARY: Use O_NOFOLLOW when supported (atomic guarantee at open time).
+//   - FALLBACK: When O_NOFOLLOW causes EINVAL/ENOTSUP (NOT EPERM), perform explicit pre-open
+//     lstat verification AND post-open fstat/lstat identity comparison to catch
+//     symlink substitution attacks. This is NOT perfectly atomic but provides
+//     reasonable protection given platform constraints.
+//   - RESIDUAL LIMITATIONS: On Windows, O_NOFOLLOW may be silently ignored by libuv even when
+//     the constant exists. The fallback path mitigates this via identity checks, but a determined
+//     attacker with sufficient privileges could still substitute files between lstat and open.
+// ---------------------------------------------------------------------------
+
+const NOFOLLOW_UNSUPPORTED_CODES = new Set(["EINVAL", "ENOTSUP"]);
+
+/**
+ * Check if O_NOFOLLOW is available and functional on the current platform.
+ * Returns true if we can safely use it, false if we need the verified fallback.
+ */
+function hasNoFollowSupport() {
+    return typeof constants.O_NOFOLLOW === "number" && constants.O_NOFOLLOW > 0;
+}
+
+/**
+ * Open a path with O_NOFOLLOW when supported, or with verified fallback otherwise.
+ * Returns { handle, usedNoFollow: boolean }.
+ * Throws on security violations (symlink detected, identity mismatch).
+ */
+async function openWithNoFollow(file, flags, expectDirectory = false) {
+    const useNoFollow = hasNoFollowSupport();
+
+    if (useNoFollow) {
+        // PRIMARY PATH: Atomic O_NOFOLLOW guarantee.
+        try {
+            const handle = await fs.open(file, flags | constants.O_NOFOLLOW);
+            return { handle, usedNoFollow: true };
+        } catch (error) {
+            // If O_NOFOLLOW itself is unsupported on this platform, fall through to verified fallback.
+            if (!NOFOLLOW_UNSUPPORTED_CODES.has(error.code)) throw error;
+            // Fall through to fallback below.
+        }
+    }
+
+    // FALLBACK PATH: Explicit verification before and after open.
+    // Pre-open: Verify the path is not a symlink and validate expected type.
+    try {
+        const named = await fs.lstat(file);
+        
+        if (named.isSymbolicLink()) {
+            throw failure("symlink-detected-pre-open", true);
+        }
+        
+        // Validate file/directory type explicitly before proceeding.
+        if (expectDirectory && !named.isDirectory()) {
+            throw failure("workspace-conflict", true);
+        }
+        if (!expectDirectory && named.isDirectory()) {
+            throw failure("workspace-conflict", true);
+        }
+    } catch (error) {
+        if (error.code === "ENOENT") throw error; // File doesn't exist, let caller handle.
+        if (error.reason) throw error; // Already a security failure.
+        throw error;
+    }
+
+    const handle = await fs.open(file, flags);
+
+    // Post-open: Verify identity matches lstat to catch substitution during open.
+    try {
+        const info = await handle.stat(); // fstat on the opened fd
+        const named = await fs.lstat(file); // lstat on the path after open
+
+        if (named.isSymbolicLink()) {
+            await handle.close();
+            throw failure("symlink-detected-post-open", true);
+        }
+
+        // Validate type matches expectation.
+        if (expectDirectory) {
+            if (!info.isDirectory()) {
+                await handle.close();
+                throw failure("workspace-conflict", true);
+            }
+        } else {
+            if (!info.isFile()) {
+                await handle.close();
+                throw failure("workspace-conflict", true);
+            }
+            // For files: verify fstat(fd) matches lstat(path).
+            if (info.dev !== named.dev || info.ino !== named.ino) {
+                await handle.close();
+                throw failure("identity-changed-during-open", true);
+            }
+        }
+    } catch (error) {
+        await handle.close().catch(() => {}); // Best-effort cleanup.
+        if (error.reason) throw error; // Security failure, propagate.
+        throw error;
+    }
+
+    return { handle, usedNoFollow: false };
+}
+
 const ORIGINALS_DIRECTORY = "MMF Originals";
 const MODEL_ID = /^[1-9]\d{0,14}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -54,7 +159,8 @@ async function assertDirectories(anchors) {
 }
 
 async function syncDirectory(directory) {
-    const handle = await fs.open(directory, constants.O_RDONLY | constants.O_NOFOLLOW);
+    // Use O_NOFOLLOW-aware open with verified fallback for cross-platform safety.
+    const { handle } = await openWithNoFollow(directory, constants.O_RDONLY, true);
     try {
         await handle.sync();
     } finally {
@@ -63,10 +169,13 @@ async function syncDirectory(directory) {
 }
 
 async function openRegular(file, allowLinks = false) {
-    const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    // Use O_NOFOLLOW-aware open with verified fallback for cross-platform safety.
+    const { handle } = await openWithNoFollow(file, constants.O_RDONLY | constants.O_NONBLOCK, false);
     try {
         const info = await handle.stat();
         const named = await fs.lstat(file);
+        // Preserve existing security checks: type validation, hard-link detection (nlink),
+        // and fstat/lstat identity comparison. These complement O_NOFOLLOW's atomic guarantee.
         if (!info.isFile() || (!allowLinks && info.nlink !== 1) || info.dev !== named.dev || info.ino !== named.ino) {
             throw failure("workspace-conflict");
         }
@@ -396,4 +505,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { runOriginals, ORIGINALS_DIRECTORY, MODEL_ID, RUN_REASONS };
+module.exports = { runOriginals, ORIGINALS_DIRECTORY, MODEL_ID, RUN_REASONS, openWithNoFollow, hasNoFollowSupport };

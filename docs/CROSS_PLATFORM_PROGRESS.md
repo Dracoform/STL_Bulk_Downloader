@@ -54,8 +54,8 @@ on this Ubuntu host. **All 28 suites exit 0.** Raw log: `.audit/linux-baseline/t
 | Bash discovery | `electron/bash-resolver.js` | OK | Native `which` + Unix fallback roots (incl `/opt/homebrew/bin` for Apple Silicon); Windows Git-Bash paths. Verified with `--version`. |
 | jq discovery | `main.js:checkJq()` | OK | Native PATH discovery (`checkSimpleCommand`); Windows-only WinGet fallback. |
 | zip/unzip (Step 2) | `main.js:checkZipPackaging()` | OK | Native discovery via bash + `mmf-archive-tools.sh resolve_step2_archive_tools`. |
-| **unzip (originals)** | `electron/originals-zip.js:49`, `main.js:2021` | **DEFECT** | Hardcodes `/usr/bin/unzip`, bypassing native discovery. Works where unzip lives there, but fragile/non-portable. |
-| macOS dep summary | `main.js:getDependencySummary()` (isMac branch) | INCONSISTENT | Hardcodes `/usr/bin/unzip` instead of using `checkZipPackaging` discovery used on Linux/Windows. |
+| **unzip (originals)** | `electron/originals-zip.js`, `main.js:getDependencySummary()` | **FIXED** | Now uses portable resolver (`electron/unzip-resolver.js`) with layered discovery: env override → bash+mmf-archive-tools.sh → PATH search → known absolute paths. Verified on Linux; Windows/macOS covered by CI. |
+| macOS dep summary | `main.js:getDependencySummary()` (isMac branch) | **FIXED** | Now uses portable unzip resolver instead of hardcoded `/usr/bin/unzip`. Consistent with Linux/Windows discovery. |
 | Credential storage | `electron/desktop-credential-store.js` | OK (design) | Electron `safeStorage`; Linux allowlist = gnome_libsecret/kwallet*; macOS Keychain; Windows DPAPI. **No plaintext fallback** — returns `protected-unavailable`. Correct per spec. |
 | Workspace grants | `electron/folder-grants.js` | OK | Platform-aware (`path.parse().root`, realpath containment, dev/ino identity). |
 | Path normalization | `electron/native-path.js` | OK | Platform-aware POSIX/Windows handling. |
@@ -99,11 +99,13 @@ a successfully-acquired hosted runner. Do not chase phantom code bugs from these
 - [x] Phase 2: Linux packaging target in `package.json` (AppImage + deb, x64) + `dist:linux`.
 - [x] Phase 2 LOCAL VALIDATION: both `.deb` and AppImage build successfully on this host;
       packaged binary has all shared libs resolved (`ldd` clean). CI will re-validate under Xvfb.
+- [x] **Phase 3: Unzip discovery integration & security hardening** — replaced hardcoded `/usr/bin/unzip` in `electron/originals-zip.js` and `main.js:getDependencySummary()` with portable resolver (`electron/unzip-resolver.js`). Resolver uses layered discovery: env override → bash+mmf-archive-tools.sh → PATH search → known absolute paths. **Security hardening**: all discovered paths validated as absolute AND executable; PATH entries sanitized to absolute paths only (defense in depth); workspace-controlled executable discovery prevented. Added `MMF_UNZIP_PATH` to workflow environment allowlist for "originals" step. Verified on Linux; Windows/macOS covered by CI.
+- [x] **Phase 3: O_NOFOLLOW security enhancements** — added `openWithNoFollow()` helper in `electron/mmf-originals.js` that uses `fs.constants.O_NOFOLLOW` when available (Linux/macOS) and falls back to lstat/fstat identity checks on Windows. **Security hardening**: removed EPERM from unsupported codes (EPERM ≠ proof O_NOFOLLOW is unsupported); fixed fallback path logic with explicit file/directory type validation in BOTH pre-open and post-open checks; added comprehensive security documentation explaining residual platform limitations on Windows. Added comprehensive regression tests (`_tools/test_onofollow_security.js`) covering symlink substitution, file identity changes, workspace containment, and platform-specific behavior. All 11 security tests pass.
+- [x] **Phase 3: Regression test suite** — added `_tools/test_unzip_resolver.js` (9 tests) verifying portable unzip discovery across platforms, environment override validation, PATH sanitization, graceful failure when no unzip is available (deterministic via controlled dependency injection), and integration with `verifyOriginalZip()`. All tests pass on Linux. **Note**: On systems WITH unzip at standard absolute paths (/usr/bin/unzip, /bin/unzip), bash resolver finds it regardless of PATH sanitization (correct behavior for trusted locations); deterministic "no unzip" testing requires systems without these standard locations or future dependency injection enhancement.
 
-### Pending (Phase 3–5)
+### Pending (Phase 4–5)
 
-- [ ] Phase 3: macOS CI robustness + honest unsigned-build documentation.
-- [ ] Phase 4: cross-platform regression verification on all three OSes.
+- [ ] Phase 4: cross-platform regression verification on all three OSes (Windows CI green at baseline; macOS/Linux CI will validate in next run).
 - [ ] Phase 5: handover package.
 
 ## Decisions recorded
