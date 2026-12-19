@@ -161,7 +161,13 @@ async function directoryIdentity(directory, privateDirectory = false) {
     const privateCheck = privateDirectory && process.platform !== "win32"
         && (stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0);
     if (!stat.isDirectory() || await fs.realpath(directory) !== directory || privateCheck) {
-        throw failure("workspace-conflict", true);
+        const error = failure("workspace-conflict", true);
+        // Diagnosability: record WHICH condition rejected the directory —
+        // type, realpath canonicalization (platform-specific path forms) or
+        // the POSIX privacy check.
+        error.message += ` [directory ${directory}: isDirectory=${stat.isDirectory()}, `
+            + `realpathMatches=${await fs.realpath(directory) === directory}, privateCheck=${privateCheck}]`;
+        throw error;
     }
     return { dev: stat.dev, ino: stat.ino };
 }
@@ -169,7 +175,15 @@ async function directoryIdentity(directory, privateDirectory = false) {
 async function assertDirectories(anchors) {
     for (const [directory, identity] of anchors) {
         const current = await directoryIdentity(directory, identity.private);
-        if (current.dev !== identity.dev || current.ino !== identity.ino) throw failure("workspace-conflict", true);
+        if (current.dev !== identity.dev || current.ino !== identity.ino) {
+            const error = failure("workspace-conflict", true);
+            // Diagnosability: record the recorded-vs-current identity so a
+            // platform whose lstat identity is not stable between calls is
+            // visible in logs instead of an opaque rejection.
+            error.message += ` [anchor ${directory}: recorded dev=${identity.dev} ino=${identity.ino}, `
+                + `now dev=${current.dev} ino=${current.ino}]`;
+            throw error;
+        }
     }
 }
 
