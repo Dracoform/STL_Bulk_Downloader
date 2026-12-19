@@ -6,6 +6,12 @@ function signalGroup(pid, signal) {
         return true;
     } catch (error) {
         if (error.code === "ESRCH") return false;
+        // Annotate which group signal the platform denied — macOS runners
+        // return EPERM for cross-session killpg — so failures are
+        // attributable. Callers decide how to degrade (main.js stopActiveRun
+        // treats any stopProcessGroup error as "termination could not be
+        // confirmed" and keeps the run tracked).
+        error.message = `kill(-${pid}, ${signal}): ${error.message}`;
         throw error;
     }
 }

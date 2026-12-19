@@ -99,12 +99,16 @@ async function openWithNoFollow(file, flags, expectDirectory = false) {
                 throw failure("workspace-conflict", true);
             }
         }
-        // Identity comparison for BOTH files and directories: the opened
-        // descriptor must name the same inode the path names post-open, or
-        // the path was substituted inside the lstat/open window. (On Windows
-        // the OS refuses to remove an open directory, closing that window at
-        // the platform layer; the comparison remains valid there.)
-        if (info.dev !== named.dev || info.ino !== named.ino) {
+        // Identity comparison for files on every platform, and for
+        // directories on POSIX: the opened descriptor must name the same
+        // inode the path names post-open, or the path was substituted inside
+        // the lstat/open window. On Windows the OS refuses to remove or
+        // re-create a directory while a handle to it is open — closing the
+        // substitution window at the platform layer — and directory
+        // handle-fstat vs path-lstat dev/ino are not reliably comparable
+        // there, so enforcing the comparison would reject legitimate opens.
+        const identityComparable = !expectDirectory || process.platform !== "win32";
+        if (identityComparable && (info.dev !== named.dev || info.ino !== named.ino)) {
             await handle.close().catch(() => {});
             throw failure("identity-changed-during-open", true);
         }
@@ -148,8 +152,13 @@ async function ensureDirectory(directory, mode) {
 
 async function directoryIdentity(directory, privateDirectory = false) {
     const stat = await fs.lstat(directory);
-    if (!stat.isDirectory() || await fs.realpath(directory) !== directory ||
-        (privateDirectory && (stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0))) {
+    // Ownership/mode privacy is a POSIX concept: Windows has no uid (stat.uid
+    // is 0 while process.getuid is undefined) and reports permissive mode
+    // bits for everything; access control there is enforced through the
+    // profile directory's ACLs instead.
+    const privateCheck = privateDirectory && process.platform !== "win32"
+        && (stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0);
+    if (!stat.isDirectory() || await fs.realpath(directory) !== directory || privateCheck) {
         throw failure("workspace-conflict", true);
     }
     return { dev: stat.dev, ino: stat.ino };
