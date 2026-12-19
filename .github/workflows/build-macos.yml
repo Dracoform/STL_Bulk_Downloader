@@ -47,6 +47,51 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: npm run dist:mac -- --publish never
 
+      - name: Startup smoke of the packaged application (mandatory gate)
+        # Launch the packaged .app binary directly (no Gatekeeper quarantine
+        # applies to files created inside the runner) and require the same
+        # startup smoke report the Windows and Linux packaged gates enforce:
+        # main window reached, no uncaught exception/rejection/renderer error.
+        run: |
+          set -e
+          app="$(find dist -maxdepth 3 -name '*.app' -type d | head -1 || true)"
+          if [[ -z "$app" ]]; then
+            echo "FAIL: no packaged .app produced in dist/"
+            ls dist || true
+            exit 1
+          fi
+          exe="$app/Contents/MacOS/Bulk Downloader"
+          if [[ ! -x "$exe" ]]; then
+            echo "FAIL: packaged executable not found at $exe"
+            ls "$app/Contents/MacOS" || true
+            exit 1
+          fi
+          report="$RUNNER_TEMP/startup-smoke-report.json"
+          rm -f "$report"
+          MMF_MAIN_STARTUP_SMOKE=1 \
+            MMF_STARTUP_SMOKE_REPORT="$report" \
+            MMF_SMOKE_PROFILE="$RUNNER_TEMP/startup-smoke-profile" \
+            "$exe" --disable-gpu &
+          app_pid=$!
+          for _ in $(seq 1 60); do
+            [[ -f "$report" ]] && break
+            sleep 1
+          done
+          if [[ ! -f "$report" ]]; then
+            echo "FAIL: the packaged application produced no startup smoke report"
+            kill "$app_pid" 2>/dev/null || true
+            exit 1
+          fi
+          node -e '
+            const report = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"));
+            if (!report.ready) { console.error("FAIL: the packaged application did not reach its main window:", JSON.stringify(report)); process.exit(1); }
+            if (report.uncaughtException) { console.error("FAIL: uncaught exception during packaged startup:", report.uncaughtException); process.exit(1); }
+            if (report.unhandledRejection) { console.error("FAIL: unhandled rejection during packaged startup:", report.unhandledRejection); process.exit(1); }
+            if (report.rendererError) { console.error("FAIL: main window failed to load:", report.rendererError); process.exit(1); }
+            console.log("Packaged macOS application startup smoke passed: main window reached, no uncaught exceptions.");
+          ' "$report"
+          kill "$app_pid" 2>/dev/null || true
+
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
