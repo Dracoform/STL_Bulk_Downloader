@@ -133,7 +133,9 @@ const RUN_REASONS = new Set(["access-refused", "deferred", "transfer", "unsuppor
     "invalid-original", "workspace-conflict", "storage-unavailable", "not-attempted"]);
 
 function failure(reason, stop = false) {
-    return Object.assign(new Error("Originals backup stopped before publication."), { reason, stop });
+    // The machine-readable reason rides along in the message so failures are
+    // diagnosable wherever only the message is logged.
+    return Object.assign(new Error(`Originals backup stopped before publication. (${reason})`), { reason, stop });
 }
 
 function digest(value) {
@@ -172,6 +174,10 @@ async function assertDirectories(anchors) {
 }
 
 async function syncDirectory(directory) {
+    // Directory fsync is a POSIX durability primitive: Windows cannot fsync
+    // a directory handle (libuv fails the request), and the file-level
+    // fsync in writeRecord already covers record durability there.
+    if (process.platform === "win32") return;
     // Use O_NOFOLLOW-aware open with verified fallback for cross-platform safety.
     const { handle } = await openWithNoFollow(directory, constants.O_RDONLY, true);
     try {
