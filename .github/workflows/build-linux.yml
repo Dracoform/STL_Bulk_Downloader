@@ -98,9 +98,11 @@ jobs:
         run: npm run dist:linux -- --publish never
 
       - name: Startup smoke of the packaged application under Xvfb (mandatory gate)
-        # APPIMAGE_EXTRACT_AND_RUN avoids needing FUSE on the runner: the AppImage
-        # extracts itself to a temp dir and runs. Mirrors the Windows packaged
-        # startup smoke so a broken package cannot pass silently.
+        # The packaged AppImage is extracted with --appimage-extract (no FUSE
+        # needed on the runner). Extraction cannot preserve the setuid bit of
+        # chrome-sandbox, so the helper is fixed to root:4755 before launch —
+        # keeping the sandboxed production launch path intact instead of
+        # weakening the smoke with --no-sandbox.
         run: |
           set -e
           appimage="$(ls dist/*.AppImage 2>/dev/null | head -1 || true)"
@@ -110,13 +112,22 @@ jobs:
             exit 1
           fi
           chmod +x "$appimage"
+          appimage_abs="$(cd "$(dirname "$appimage")" && pwd)/$(basename "$appimage")"
+          extract_dir="$RUNNER_TEMP/appimage-smoke"
+          rm -rf "$extract_dir"
+          mkdir -p "$extract_dir"
+          (cd "$extract_dir" && "$appimage_abs" --appimage-extract >/dev/null)
+          sandbox="$extract_dir/squashfs-root/chrome-sandbox"
+          if [[ -f "$sandbox" ]]; then
+            sudo chown root "$sandbox"
+            sudo chmod 4755 "$sandbox"
+          fi
           report="$RUNNER_TEMP/startup-smoke-report.json"
           rm -f "$report"
-          APPIMAGE_EXTRACT_AND_RUN=1 \
-            MMF_MAIN_STARTUP_SMOKE=1 \
+          MMF_MAIN_STARTUP_SMOKE=1 \
             MMF_STARTUP_SMOKE_REPORT="$report" \
             MMF_SMOKE_PROFILE="$RUNNER_TEMP/startup-smoke-profile" \
-            xvfb-run --auto-servernum "$appimage" --disable-gpu &
+            xvfb-run --auto-servernum "$extract_dir/squashfs-root/AppRun" --disable-gpu &
           app_pid=$!
           for _ in $(seq 1 60); do
             [[ -f "$report" ]] && break
