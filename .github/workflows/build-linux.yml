@@ -155,10 +155,14 @@ jobs:
       - name: Generate SHA-256 checksums
         run: |
           set -e
-          files=$(find dist -maxdepth 1 -type f \( -name '*.AppImage' -o -name '*.deb' \) | sort)
-          if [[ -z "$files" ]]; then echo "No installer produced in dist/"; exit 1; fi
+          # Glob into an array: the artifact names contain spaces
+          # ("Bulk Downloader-<version>-x86_64.AppImage") and word-splitting
+          # an unquoted list produced "sha256sum: dist/Bulk: No such file".
+          shopt -s nullglob
+          files=(dist/*.AppImage dist/*.deb)
+          if [[ ${#files[@]} -eq 0 ]]; then echo "No installer produced in dist/"; exit 1; fi
           : > dist/SHA256SUMS.txt
-          for f in $files; do
+          for f in "${files[@]}"; do
             sha256sum "$f" >> dist/SHA256SUMS.txt
           done
           cat dist/SHA256SUMS.txt
