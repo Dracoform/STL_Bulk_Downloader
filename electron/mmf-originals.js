@@ -160,13 +160,21 @@ async function directoryIdentity(directory, privateDirectory = false) {
     // profile directory's ACLs instead.
     const privateCheck = privateDirectory && process.platform !== "win32"
         && (stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0);
-    if (!stat.isDirectory() || await fs.realpath(directory) !== directory || privateCheck) {
+    // The store must be its own canonical location (no symlink/aliasing). On
+    // POSIX that is a string comparison against fs.realpath. Windows
+    // canonicalization is not string-stable (8.3 short names such as
+    // RUNNER~1 vs the long profile name, drive casing), and linked
+    // directories are already rejected by the type check below (lstat of a
+    // symlink or junction is not a directory), so the string comparison is
+    // POSIX-only.
+    const canonical = await fs.realpath(directory);
+    if (!stat.isDirectory() || (process.platform !== "win32" && canonical !== directory) || privateCheck) {
         const error = failure("workspace-conflict", true);
         // Diagnosability: record WHICH condition rejected the directory —
         // type, realpath canonicalization (platform-specific path forms) or
         // the POSIX privacy check.
         error.message += ` [directory ${directory}: isDirectory=${stat.isDirectory()}, `
-            + `realpathMatches=${await fs.realpath(directory) === directory}, privateCheck=${privateCheck}]`;
+            + `realpathMatches=${canonical === directory}, privateCheck=${privateCheck}]`;
         throw error;
     }
     return { dev: stat.dev, ino: stat.ino };
