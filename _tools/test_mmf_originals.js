@@ -75,7 +75,7 @@ test("publishes verified originals, preserves declared names, and reuses matchin
 
     assert.equal(await runOriginals(input, workload([
         metadata(42, entries), reply("", 302, { location: signed }), reply(archive), reply(mesh), reply(mesh)
-    ], calls, outcomes)), true);
+    ], calls, outcomes)), true, `outcomes: ${JSON.stringify(outcomes)}`);
     assert.equal(calls.find(([label]) => label === "signed-archive")[2], false);
     assert.deepEqual(outcomes, [{ modelId: "42", status: "published" }]);
     const [receipt] = receipts();

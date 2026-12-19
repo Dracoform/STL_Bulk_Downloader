@@ -60,9 +60,17 @@ async function verifyOriginalZip(path) {
             return;
         }
 
+        // POSIX keeps the strict minimal environment (fixed system PATH,
+        // C locale). Windows needs the parent environment — SystemRoot and
+        // friends are required for native children to initialize — and the
+        // binary is invoked by ABSOLUTE path, so PATH cannot redirect which
+        // executable runs.
+        const childEnv = process.platform === "win32"
+            ? { ...process.env, LC_ALL: "C" }
+            : { PATH: process.env.PATH || "/usr/bin:/bin", LC_ALL: "C" };
         const child = spawn(unzipPath, ["-tqq", path], {
             stdio: "ignore",
-            env: { PATH: process.env.PATH || "/usr/bin:/bin", LC_ALL: "C" },
+            env: childEnv,
             timeout: 60000,
             killSignal: "SIGKILL"
         });
