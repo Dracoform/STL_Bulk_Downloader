@@ -11,16 +11,21 @@ const { spawnSync } = require("node:child_process");
 const { resolveUnzip, KNOWN_UNZIP_ROOTS } = require("../electron/unzip-resolver");
 const { verifyOriginalZip } = require("../electron/originals-zip");
 
-// Helper to find zip executable (for creating test fixtures).
+// Helper to find zip executable (for creating test fixtures) on any platform:
+// native Unix paths on POSIX, the application-vendored tools/zip.exe (or a
+// PATH-installed zip.exe) on Windows — so fixture-driven tests execute on
+// every CI runner instead of silently skipping.
 function findZip() {
-    const candidates = ["/usr/bin/zip", "/bin/zip", "/usr/local/bin/zip"];
+    const candidates = process.platform === "win32"
+        ? [path.resolve(__dirname, "..", "tools", "zip.exe"), "C:\\ProgramData\\chocolatey\\bin\\zip.exe"]
+        : ["/usr/bin/zip", "/bin/zip", "/usr/local/bin/zip"];
     for (const candidate of candidates) {
         if (fs.existsSync(candidate)) return candidate;
     }
     // Try PATH search.
-    const result = spawnSync("which", ["zip"], { encoding: "utf8" });
+    const result = spawnSync(process.platform === "win32" ? "where" : "which", ["zip"], { encoding: "utf8" });
     if (result.status === 0 && result.stdout.trim()) {
-        const zipPath = result.stdout.trim();
+        const zipPath = result.stdout.trim().split(/\r?\n/)[0].trim();
         if (fs.existsSync(zipPath)) return zipPath;
     }
     return null;

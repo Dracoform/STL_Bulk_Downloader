@@ -11,15 +11,20 @@ const { spawnSync } = require("node:child_process");
 const { resolveUnzip, validateExecutablePath } = require("../electron/unzip-resolver");
 const { openWithNoFollow } = require("../electron/mmf-originals");
 
-// Helper to find zip executable (for creating test fixtures).
+// Helper to find zip executable (for creating test fixtures) on any platform:
+// native Unix paths on POSIX, the application-vendored tools/zip.exe (or a
+// PATH-installed zip.exe) on Windows — so fixture-driven tests execute on
+// every CI runner instead of silently skipping.
 function findZip() {
-    const candidates = ["/usr/bin/zip", "/bin/zip", "/usr/local/bin/zip"];
+    const candidates = process.platform === "win32"
+        ? [path.resolve(__dirname, "..", "tools", "zip.exe"), "C:\\ProgramData\\chocolatey\\bin\\zip.exe"]
+        : ["/usr/bin/zip", "/bin/zip", "/usr/local/bin/zip"];
     for (const candidate of candidates) {
         if (fs.existsSync(candidate)) return candidate;
     }
-    const result = spawnSync("which", ["zip"], { encoding: "utf8" });
+    const result = spawnSync(process.platform === "win32" ? "where" : "which", ["zip"], { encoding: "utf8" });
     if (result.status === 0 && result.stdout.trim()) {
-        const zipPath = result.stdout.trim();
+        const zipPath = result.stdout.trim().split(/\r?\n/)[0].trim();
         if (fs.existsSync(zipPath)) return zipPath;
     }
     return null;
@@ -417,6 +422,13 @@ test("verifyOriginalZip fails gracefully when injected resolver returns null (de
         // Verify the ZIP with the found unzip.
         const verified = await verifyOriginalZip(zipPath);
         assert.ok(verified, "verifyOriginalZip should succeed when unzip is available at standard location");
+    } else if (process.platform === "win32") {
+        // Windows always has the application-vendored tools/unzip.exe (and the
+        // vendored zip.exe used for the fixture above), so the "no unzip
+        // anywhere" state cannot occur there. The missing-unzip failure path
+        // is covered deterministically by the resolver-injection tests in
+        // this suite (resolveUnzip with an injected null resolver).
+        t.skip("vendored tools/unzip.exe is always present on Windows");
     } else {
         // On systems without standard unzip locations, test that verification fails gracefully.
         // Save original environment and inject a resolver that returns null.

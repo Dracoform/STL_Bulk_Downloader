@@ -12,7 +12,17 @@ const { createOriginalsOutcomes } = require("../electron/originals-outcomes");
 const cookie = "PHPSESSID=fixture-originals; cf_clearance=fixture-edge";
 const scope = "a".repeat(64);
 const posixOnly = { skip: process.platform === "win32" };
-const zipTools = { skip: process.platform === "win32" || !fs.existsSync("/usr/bin/zip") || !fs.existsSync("/usr/bin/unzip") };
+// ZIP utilities on the current platform: native Unix paths on POSIX, the
+// application-vendored Info-ZIP tools (committed under tools/) on Windows —
+// so the originals suite actually executes on every CI runner instead of
+// silently skipping.
+const zipBin = process.platform === "win32"
+    ? path.resolve(__dirname, "..", "tools", "zip.exe")
+    : "/usr/bin/zip";
+const unzipBin = process.platform === "win32"
+    ? path.resolve(__dirname, "..", "tools", "unzip.exe")
+    : "/usr/bin/unzip";
+const zipTools = { skip: !fs.existsSync(zipBin) || !fs.existsSync(unzipBin) };
 
 function fixture(t) {
     const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "stl-originals-fixture-")));
@@ -55,7 +65,7 @@ test("publishes verified originals, preserves declared names, and reuses matchin
     const zipSource = path.join(dir, "part.stl");
     const zip = path.join(dir, "fixture.zip");
     fs.writeFileSync(zipSource, "fixture mesh");
-    assert.equal(spawnSync("/usr/bin/zip", ["-q", zip, "part.stl"], { cwd: dir }).status, 0);
+    assert.equal(spawnSync(zipBin, ["-q", zip, "part.stl"], { cwd: dir }).status, 0);
     const archive = fs.readFileSync(zip);
     const mesh = Buffer.from("mesh");
     const entries = [["Original | name.zip", archive.length], ["a b.stl", mesh.length], ["a_b.stl", mesh.length]];
@@ -200,7 +210,7 @@ test("a same-length ZIP with damaged payload fails independent CRC verification"
     const payload = "Original synthetic zip content";
     fs.writeFileSync(path.join(dir, "part.stl"), payload);
     const zip = path.join(dir, "fixture.zip");
-    assert.equal(spawnSync("/usr/bin/zip", ["-q", "-0", zip, "part.stl"], { cwd: dir }).status, 0);
+    assert.equal(spawnSync(zipBin, ["-q", "-0", zip, "part.stl"], { cwd: dir }).status, 0);
     const bytes = fs.readFileSync(zip);
     const offset = bytes.indexOf(payload);
     assert.ok(offset > 0);

@@ -92,6 +92,21 @@ jobs:
           ' "$report"
           kill "$app_pid" 2>/dev/null || true
 
+      - name: Generate SHA-256 checksums
+        # Same artifact contract as the Linux and Windows release gates: one
+        # SHA256SUMS.txt next to the installers. Glob into an array — the
+        # artifact names contain spaces ("Bulk Downloader-<version>-arm64").
+        run: |
+          set -e
+          shopt -s nullglob
+          files=(dist/*.dmg dist/*.zip)
+          if [[ ${#files[@]} -eq 0 ]]; then echo "No installer produced in dist/"; exit 1; fi
+          : > dist/SHA256SUMS.txt
+          for f in "${files[@]}"; do
+            shasum -a 256 "$f" >> dist/SHA256SUMS.txt
+          done
+          cat dist/SHA256SUMS.txt
+
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -99,5 +114,6 @@ jobs:
           path: |
             dist/*.dmg
             dist/*.zip
+            dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
