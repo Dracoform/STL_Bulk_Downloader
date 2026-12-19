@@ -1302,7 +1302,7 @@ prepare_model_staging_dir() {
     if [[ -d "$staging" ]]; then
         if [[ ! -d "$final_dir" ]]; then
             mv "$staging" "$final_dir" 2>/dev/null || true
-        elif ! find "$final_dir" -type f ! -name "model_${model_id}.json" -print -quit 2>/dev/null | grep -q .; then
+        elif ! find "$final_dir" -type f ! -name "model_${model_id}.json" -print 2>/dev/null | grep -q .; then
             rm -rf "$final_dir"
             mv "$staging" "$final_dir" 2>/dev/null || true
         fi

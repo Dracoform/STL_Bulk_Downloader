@@ -319,7 +319,16 @@ repair_alpha28_phase
 
 for d in "${legacy_dirs[@]-}"; do
     [[ -n "$d" ]] || continue
-    id="$(printf '%s' "${d##*/}" | sed -n 's/^\([0-9]\+\)_.*/\1/p; s/^model_\([0-9]\+\)$/\1/p')"
+    # Model-id extraction via =~ with a variable-held ERE instead of
+    # GNU-sed \+ quantifiers: BSD sed (macOS) treats \+ as a literal plus,
+    # which made every flat legacy dir unrecognizable and turned the whole
+    # migration into a silent no-op there.
+    id=""
+    case "${d##*/}" in
+        model_*) legacy_plain_re='^model_([0-9]+)$' ;;
+        *)       legacy_plain_re='^([0-9]+)_' ;;
+    esac
+    [[ "${d##*/}" =~ $legacy_plain_re ]] && id="${BASH_REMATCH[1]}"
     [[ -n "$id" ]] || continue
     if already_done "$d"; then
         continue
