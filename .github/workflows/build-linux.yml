@@ -25,6 +25,11 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Install npm dependencies
+        # The Electron runtime smokes and packaged startup smoke require the
+        # dev dependencies (electron, electron-builder) installed here.
+        run: npm ci
+
       - name: Install system dependencies (jq, zip, unzip, Xvfb)
         run: |
           sudo apt-get update
@@ -36,11 +41,13 @@ jobs:
         # main process instead of silently skipping. A displayless skip is never
         # counted as successful GUI runtime validation.
         run: |
-          set -e
           xvfb-run --auto-servernum bash -c '
+            set -e
             for t in _tools/test_*.js; do
               echo "::group::node $t"
-              node "$t"
+              # Explicit gate: a failing suite must abort the step even if the
+              # errexit option is lost across the xvfb-run bash -c boundary.
+              node "$t" || { echo "::endgroup::"; echo "FAIL: $t"; exit 1; }
               echo "::endgroup::"
             done
           '

@@ -14,7 +14,11 @@ BASE_PATH="${MMF_BASE_PATH:-PATH/TO/YOUR/downloads/stl_files}"
 EXTRACT_IN_PLACE_RAW="${MMF_EXTRACT_IN_PLACE:-true}"
 
 EXTRACT_IN_PLACE="false"
-if [[ "$EXTRACT_IN_PLACE_RAW" =~ ^([Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss])$ ]]; then
+# Regex held in a variable: bash 3.2 (macOS /bin/bash) rejects unquoted
+# parentheses in the =~ right-hand side, and variable-held patterns match
+# identically on every bash from 3.2 through 5.x.
+extract_in_place_true_re='^([Tt][Rr][Uu][Ee]|1|[Yy][Ee][Ss])$'
+if [[ "$EXTRACT_IN_PLACE_RAW" =~ $extract_in_place_true_re ]]; then
     EXTRACT_IN_PLACE="true"
 fi
 

@@ -127,7 +127,9 @@ console.log("200");
     });
     const first = run();
     assert.equal(first.status, 0, first.stderr + first.stdout);
-    const archive = path.join(workspace, "models", "Unknown Creator", "Synthetic Model", "STL", "Synthetic_Model.zip");
+    // The workspace itself is the archive root (no extra "models/" level):
+    // alpha.28 introduced that level and 89da826 removed it again.
+    const archive = path.join(workspace, "Unknown Creator", "Synthetic Model", "STL", "Synthetic_Model.zip");
     const contents = spawnSync("/usr/bin/unzip", ["-Z1", archive], { encoding: "utf8" });
     assert.equal(contents.status, 0, first.stderr + first.stdout + contents.stderr);
     assert.match(first.stdout, /Using \/usr\/bin\/zip and \/usr\/bin\/unzip/);

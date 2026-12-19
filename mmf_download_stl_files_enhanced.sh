@@ -636,7 +636,10 @@ metadata_size_to_bytes() {
         return
     fi
 
-    if [[ "$raw_size" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    # Regex held in a variable: bash 3.2 rejects unquoted parentheses in the
+    # =~ right-hand side; variable-held patterns behave identically everywhere.
+    numeric_size_re='^[0-9]+(\.[0-9]+)?$'
+    if [[ "$raw_size" =~ $numeric_size_re ]]; then
         printf "%.0f" "$raw_size" 2>/dev/null || printf "0"
         return
     fi
@@ -674,7 +677,9 @@ get_model_download_size_stats() {
         | "\($sum)|\($unknown)|\($total)"
     ' "$json_file" 2>/dev/null)"
 
-    if [[ ! "$stats_line" =~ ^[0-9]+\|[0-9]+\|[0-9]+$ ]]; then
+    # Regex in a variable for bash 3.2 compatibility (see numeric_size_re).
+    stats_line_re='^[0-9]+\|[0-9]+\|[0-9]+$'
+    if [[ ! "$stats_line" =~ $stats_line_re ]]; then
         printf "0|0|0"
         return
     fi
@@ -1504,8 +1509,11 @@ apply_model_update() { # $1 model_dir, $2 archive_base, $3 staged_dir, $4 plan_f
         fi
 
         file_storage=0
-        case "${new_entry,,}" in *.zip) file_storage=1 ;; esac
-        case "${old_entry,,}" in *.zip) file_storage=1 ;; esac
+        # Case-insensitive ".zip" check via char-class globs: ${var,,} is
+        # bash 4.0+ and macOS /bin/bash is bash 3.2, where the expansion is
+        # a fatal bad substitution that aborts this function.
+        case "$new_entry" in *.[Zz][Ii][Pp]) file_storage=1 ;; esac
+        case "$old_entry" in *.[Zz][Ii][Pp]) file_storage=1 ;; esac
 
         if [[ "$file_storage" == "1" ]]; then
             # File-level storage: preserved creator ZIP.
@@ -1884,7 +1892,7 @@ _transliterate_cyrillic() {
     local __t="$1"
 
     case "$__t" in
-        *[!$'\x01'-$'\x7f']*) ;;    # only worth the substitutions if non-ASCII
+        *[$'\200'-$'\377']*) ;;    # only worth the substitutions if non-ASCII
         *) printf -v "$2" '%s' "$__t"; return 0 ;;
     esac
 
@@ -1972,7 +1980,12 @@ _sanitize_core() {
     # name instead, which reads to the caller as a failed download and stops
     # the run. Replacement is per byte, so a multi-byte character leaves
     # several underscores; the collapse below reduces them to one.
-    __san="${__san//[!$'\x01'-$'\x7f']/_}"
+    # Byte-range replacement via tr instead of a bracket-expression range:
+    # the range form evaluates through the locale collator, and bash 3.2
+    # (macOS /bin/bash) orders control characters such that even pure-ASCII
+    # names matched the negated class and were mangled to underscores. tr is
+    # locale-independent and preserves the per-byte behavior everywhere.
+    __san="$(printf '%s' "$__san" | LC_ALL=C tr '\200-\377' '_')"
 
     # The backslash is handled separately and deliberately: inside a bash
     # bracket expression "\" is the escape character, not a member of the set,
@@ -3975,7 +3988,8 @@ for metadata_dir in "${METADATA_SEARCH_DIRS[@]}"; do
         case " ${metadata_seen_files[*]-} " in
             *" $json_name "*) continue ;;
         esac
-        [[ "$json_name" =~ ^model_([0-9]+)\.json$ ]] || continue
+        model_json_name_re='^model_([0-9]+)\.json$'
+        [[ "$json_name" =~ $model_json_name_re ]] || continue
         json_model_id="${BASH_REMATCH[1]}"
         if is_model_id_selected "$json_model_id"; then
             safe_json="$METADATA_VIEW/$json_name"

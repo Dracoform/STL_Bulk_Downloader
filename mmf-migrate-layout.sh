@@ -64,7 +64,18 @@ mkdir -p "$METADATA_DIR" "$HISTORY_DIR"
 
 planned=0; conflicts=0; units=0
 plan_lines=()
-declare -A PREVIEW_CLAIMED=()
+# Preview claims: destination -> claiming model id. A newline-separated
+# "<dest><TAB><id>" string instead of an associative array: declare -A is
+# bash 4.0+ and macOS /bin/bash is bash 3.2, where it is a fatal error.
+# Last write for a destination wins, matching array semantics.
+PREVIEW_CLAIMED=""
+preview_claimed_by() { # $1 = destination -> prints the claiming model id or ""
+    local needle="$1" dest id claimed=""
+    while IFS=$'\t' read -r dest id; do
+        [[ "$dest" == "$needle" ]] && claimed="$id"
+    done <<< "$PREVIEW_CLAIMED"
+    printf '%s' "$claimed"
+}
 
 # Journaled, idempotent move of ONE file/dir. Returns 0 when the source is
 # in place at the destination afterwards (a vanished source counts as done:
@@ -141,13 +152,14 @@ migrate_model_dir() { # $1 = legacy model dir, $2 = model id
         # within one creator (a different model id already claiming the
         # destination, in this run or on disk) resolves to <Model>_<id>.
         dest="$MODELS_ROOT/$creator_name/$model_name"
-        if [[ ! -e "$dest" && -n "${PREVIEW_CLAIMED[$dest]:-}" && "${PREVIEW_CLAIMED[$dest]}" != "$model_id" ]]; then
+        preview_claim="$(preview_claimed_by "$dest")"
+        if [[ ! -e "$dest" && -n "$preview_claim" && "$preview_claim" != "$model_id" ]]; then
             dest="${dest}_${model_id}"
         fi
         if [[ -e "$dest" && ! -f "$dest/model_${model_id}.json" ]]; then
             dest="${dest}_${model_id}"
         fi
-        PREVIEW_CLAIMED[$dest]="$model_id"
+        PREVIEW_CLAIMED="$PREVIEW_CLAIMED"$'\n'"$dest"$'\t'"$model_id"
     fi
 
     plan_lines+=("UNIT: $legacy_dir")
@@ -177,9 +189,10 @@ migrate_model_dir() { # $1 = legacy model dir, $2 = model id
                 fi
                 continue ;;
         esac
-        lower="${f##*/}"; lower="${lower,,}"
-        case "$lower" in
-            *.jpg|*.jpeg|*.png|*.webp|*.gif|*.bmp)
+        # Case-insensitive extension match via per-character case classes:
+        # ${var,,} is bash 4.0+ and macOS /bin/bash is bash 3.2.
+        case "${f##*/}" in
+            *.[Jj][Pp][Gg]|*.[Jj][Pp][Ee][Gg]|*.[Pp][Nn][Gg]|*.[Ww][Ee][Bb][Pp]|*.[Gg][Ii][Ff]|*.[Bb][Mm][Pp])
                 if journal_move "$f" "$dest/Images" "$model_id" image; then files_moved=$((files_moved + 1)); else unit_fail=1; fi ;;
             *)
                 if journal_move "$f" "$dest/STL" "$model_id" asset; then files_moved=$((files_moved + 1)); else unit_fail=1; fi ;;
@@ -284,8 +297,13 @@ if [[ -d "$LEGACY_STL_ROOT" ]]; then
     for d in "$LEGACY_STL_ROOT"/*; do
         [[ -d "$d" ]] || continue
         id=""
-        if [[ "${d##*/}" =~ ^([0-9]+)_ ]]; then id="${BASH_REMATCH[1]}"
-        elif [[ "${d##*/}" =~ ^model_([0-9]+)$ ]]; then id="${BASH_REMATCH[1]}"
+        # Regexes in variables: bash 3.2 rejects unquoted parentheses in the
+        # =~ right-hand side; variable-held patterns behave identically
+        # everywhere and preserve BASH_REMATCH capture semantics.
+        legacy_id_re='^([0-9]+)_'
+        legacy_model_re='^model_([0-9]+)$'
+        if [[ "${d##*/}" =~ $legacy_id_re ]]; then id="${BASH_REMATCH[1]}"
+        elif [[ "${d##*/}" =~ $legacy_model_re ]]; then id="${BASH_REMATCH[1]}"
         fi
         [[ -n "$id" ]] && legacy_dirs+=("$d")
     done

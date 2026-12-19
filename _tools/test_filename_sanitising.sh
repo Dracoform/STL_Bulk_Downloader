@@ -31,10 +31,17 @@ check() { # input expected
 
 ascii_only() { # input
     local got; got="$(sanitize_filename "$1")"
-    case "$got" in
-        *[!$'\x01'-$'\x7f']*) printf '  FAIL  non-ASCII survived: %s -> %s\n' "$1" "$got"; fail=$((fail+1)) ;;
-        *) printf '  PASS  pure ASCII out: %-22s -> %s\n' "$1" "$got"; pass=$((pass+1)) ;;
-    esac
+    # Non-ASCII presence check via a byte-range tr delete: the bracket-
+    # expression form evaluates through the locale collator, which bash 3.2
+    # (macOS /bin/bash) orders differently and misclassified pure-ASCII
+    # output as containing non-ASCII.
+    local non_ascii
+    non_ascii="$(printf '%s' "$got" | LC_ALL=C tr -d '\0-\177')"
+    if [[ -n "$non_ascii" ]]; then
+        printf '  FAIL  non-ASCII survived: %s -> %s\n' "$1" "$got"; fail=$((fail+1))
+    else
+        printf '  PASS  pure ASCII out: %-22s -> %s\n' "$1" "$got"; pass=$((pass+1))
+    fi
 }
 
 echo "=== the case that stopped a 676-model run ==="

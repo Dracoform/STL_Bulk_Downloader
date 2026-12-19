@@ -27,12 +27,12 @@
 # the stable numeric model ID.
 
 # Windows reserved device names, case-insensitive (with or without extension).
+# Matched via per-character case classes: ${var^^} is bash 4.0+ and macOS
+# /bin/bash is bash 3.2, where the expansion is a fatal bad substitution.
 _is_windows_reserved_name() {
-    local lower="$1"
-    lower="${lower%%.*}"
-    lower="${lower^^}"
-    case "$lower" in
-        CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) return 0 ;;
+    local base="${1%%.*}"
+    case "$base" in
+        [Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Mm][1-9]|[Ll][Pp][Tt][1-9]) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -188,11 +188,15 @@ _dir_has_any_model_stamp() {
 # exists, else nothing.
 find_ci_sibling() { # $1 = parent dir, $2 = component name
     local parent="$1" want="$2" entry=""
+    # ${var,,} is bash 4.0+; lowercase via tr is portable (macOS bash 3.2).
+    local want_lower entry_lower
+    want_lower="$(printf '%s' "$want" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
     [[ -d "$parent" ]] || return 1
     shopt -s nullglob
     for entry in "$parent"/*; do
         entry="${entry##*/}"
-        if [[ "${entry,,}" == "${want,,}" ]]; then
+        entry_lower="$(printf '%s' "$entry" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
+        if [[ "$entry_lower" == "$want_lower" ]]; then
             shopt -u nullglob
             printf '%s' "$entry"
             return 0

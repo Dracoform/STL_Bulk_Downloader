@@ -71,7 +71,8 @@ jobs:
           #   required fix before 2.1.0 final); its source-level test runs.
           for t in _tools/test_*.js; do
             echo "::group::node $t"
-            node "$t"
+            # Explicit gate: a failing suite must abort the step.
+            node "$t" || { echo "::endgroup::"; echo "FAIL: $t"; exit 1; }
             echo "::endgroup::"
           done
           bash _tools/test_filename_sanitising.sh

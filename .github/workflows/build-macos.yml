@@ -38,7 +38,8 @@ jobs:
           # All suites run; tests with Windows-only fixtures skip themselves
           # via their own platform guard (test_batch_folder.js).
           for t in _tools/test_*.js; do
-            node "$t"
+            # Explicit gate: a failing suite must abort the step.
+            node "$t" || { echo "FAIL: $t"; exit 1; }
           done
 
       - name: Build macOS packages (unsigned)
