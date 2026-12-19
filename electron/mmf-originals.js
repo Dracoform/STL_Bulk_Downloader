@@ -258,7 +258,25 @@ async function hashFile(file, maxBytes, sync = false) {
         const after = await handle.stat();
         if (bytes !== info.size || after.size !== info.size || after.mtimeMs !== info.mtimeMs
             || after.ctimeMs !== info.ctimeMs) throw failure("invalid-original");
-        if (sync) await handle.sync();
+        if (sync) {
+            if (process.platform === "win32") {
+                // FlushFileBuffers is denied (EPERM) on read-only handles, so
+                // the durability sync goes through a separate read-write
+                // handle; a denial there degrades gracefully.
+                try {
+                    const writeHandle = fs.openSync(file, "r+");
+                    try {
+                        fs.fsyncSync(writeHandle);
+                    } finally {
+                        fs.closeSync(writeHandle);
+                    }
+                } catch (error) {
+                    if (error.code !== "EPERM") throw error;
+                }
+            } else {
+                await handle.sync();
+            }
+        }
         return { bytes, sha256: hash.digest("hex") };
     } finally {
         await handle.close();
@@ -269,7 +287,14 @@ async function writeRecord(file, record) {
     const handle = await fs.open(file, "wx", 0o600);
     try {
         await handle.writeFile(JSON.stringify(record, null, 2) + "\n");
-        await handle.sync();
+        try {
+            await handle.sync();
+        } catch (error) {
+            // Windows can deny FlushFileBuffers even on write handles
+            // (runner volume filtering); the record content is already
+            // written and the publication path does not depend on the sync.
+            if (!(process.platform === "win32" && error.code === "EPERM")) throw error;
+        }
     } finally {
         await handle.close();
     }
