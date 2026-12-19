@@ -212,7 +212,7 @@ test("POSIX workflow stop confirms the child group exited", { skip: process.plat
     }
     await closed;
     if (platformDenied) {
-        t.log("macOS denied cross-session killpg (EPERM); the group-stop guarantee is verified on Linux, where the product runs the same detached-group contract");
+        console.log("macOS denied cross-session killpg (EPERM); the group-stop guarantee is verified on Linux, where the product runs the same detached-group contract");
         return;
     }
     assert.equal(signaled, true);
