@@ -85,7 +85,15 @@ function writePrivateText(file, content, beforeReplace) {
         const handle = fs.openSync(pending, "wx", 0o600);
         try {
             fs.writeFileSync(handle, content, "utf8");
-            fs.fsyncSync(handle);
+            try {
+                fs.fsyncSync(handle);
+            } catch (error) {
+                // Windows can deny FlushFileBuffers with EPERM (runner
+                // volumes under managed/AV filtering do this); the
+                // staged-rename publication below does not depend on it.
+                // The fsync remains mandatory on POSIX.
+                if (!(process.platform === "win32" && error.code === "EPERM")) throw error;
+            }
         } finally {
             fs.closeSync(handle);
         }
