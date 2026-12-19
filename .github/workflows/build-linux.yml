@@ -30,19 +30,25 @@ jobs:
         # dev dependencies (electron, electron-builder) installed here.
         run: npm ci
 
-      - name: Fix Electron SUID sandbox permissions (Linux)
-        # npm-installed Electron ships chrome-sandbox without the setuid bit.
-        # The Linux kernel sandbox aborts startup with "The SUID sandbox
+      - name: Ensure Electron binary + SUID sandbox permissions (Linux)
+        # Electron's binary download is deferred (its postinstall can be
+        # cached away), so force it here before any test launches Electron.
+        # npm-installed Electron ships chrome-sandbox without the setuid bit;
+        # the Linux kernel sandbox aborts startup with "The SUID sandbox
         # helper binary was found, but is not configured correctly" unless
         # the helper is root-owned and mode 4755. This keeps the sandboxed
         # production launch path intact (no --no-sandbox downgrade).
         run: |
+          if [ ! -f "node_modules/electron/dist/chrome-sandbox" ]; then
+            node node_modules/electron/install.js
+          fi
           sandbox="node_modules/electron/dist/chrome-sandbox"
           if [ -f "$sandbox" ]; then
             sudo chown root "$sandbox"
             sudo chmod 4755 "$sandbox"
           else
-            echo "chrome-sandbox not present at $sandbox; skipping"
+            echo "chrome-sandbox still missing after install.js — failing fast"
+            exit 1
           fi
 
       - name: Install system dependencies (jq, zip, unzip, Xvfb)

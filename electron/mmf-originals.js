@@ -90,19 +90,23 @@ async function openWithNoFollow(file, flags, expectDirectory = false) {
         // Validate type matches expectation.
         if (expectDirectory) {
             if (!info.isDirectory()) {
-                await handle.close();
+                await handle.close().catch(() => {});
                 throw failure("workspace-conflict", true);
             }
         } else {
             if (!info.isFile()) {
-                await handle.close();
+                await handle.close().catch(() => {});
                 throw failure("workspace-conflict", true);
             }
-            // For files: verify fstat(fd) matches lstat(path).
-            if (info.dev !== named.dev || info.ino !== named.ino) {
-                await handle.close();
-                throw failure("identity-changed-during-open", true);
-            }
+        }
+        // Identity comparison for BOTH files and directories: the opened
+        // descriptor must name the same inode the path names post-open, or
+        // the path was substituted inside the lstat/open window. (On Windows
+        // the OS refuses to remove an open directory, closing that window at
+        // the platform layer; the comparison remains valid there.)
+        if (info.dev !== named.dev || info.ino !== named.ino) {
+            await handle.close().catch(() => {});
+            throw failure("identity-changed-during-open", true);
         }
     } catch (error) {
         await handle.close().catch(() => {}); // Best-effort cleanup.
