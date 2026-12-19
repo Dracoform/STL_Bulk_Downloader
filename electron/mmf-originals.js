@@ -500,6 +500,11 @@ async function runOriginals(input, { transfer = download, pace = async () => {},
                 else if (["ENOSPC", "EDQUOT", "EROFS"].includes(error.code)) reason = "storage-unavailable";
                 else reason = "transfer";
             }
+            // Diagnosability: the outcome carries only the machine reason;
+            // log the underlying error so platform-specific transfer
+            // failures are visible in CI logs.
+            console.error(`[MMF] Originals outcome diagnostics: model=${modelId} reason=${reason} `
+                + `error=${error && error.message ? String(error.message).slice(0, 400) : String(error)}`);
             if (error.retryAt) {
                 try {
                     await assertDirectories(anchors);
