@@ -23,6 +23,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Install system dependencies (zip, unzip)
+        # macOS ships zip/unzip by default, but install explicitly to ensure
+        # ZIP-related tests don't silently skip on CI runners.
+        run: |
+          if ! command -v zip >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
+            echo "Installing zip and unzip..."
+            brew install zip unzip
+          fi
+
       - name: Run unit regression tests (POSIX)
         run: |
           set -e
