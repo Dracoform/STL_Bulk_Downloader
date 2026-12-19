@@ -3,6 +3,8 @@ name: Build Linux Artifacts
 on:
   workflow_dispatch:
   push:
+    branches:
+      - "feat/cross-platform-desktop"
     tags:
       - "v*"
 
